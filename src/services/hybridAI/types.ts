@@ -46,12 +46,24 @@ export type AIFailureCategory =
   | 'parse'
   | 'unknown';
 
+export interface OnDeviceModelParamsSnapshot {
+  defaultTemperature?: number;
+  maxTemperature?: number;
+  defaultTopK?: number;
+  maxTopK?: number;
+}
+
 export interface DeviceCapabilityReport {
   isDesktopEnvironment: boolean;
   isChromePromptApiSupported: boolean;
   localAvailability: LocalAvailabilityState;
   localReasonCode?: LocalAvailabilityReasonCode;
   localModelIdentityLabel: string;
+  promptApiSurface?: 'window.LanguageModel' | 'legacy_window_ai_only' | 'none';
+  browserVersionLabel?: string;
+  supportedOnDeviceLanguage?: 'ar' | 'en';
+  modelIdentityVerificationNote?: string;
+  modelParams?: OnDeviceModelParamsSnapshot | null;
   cloudOnline: boolean;
   appCheckActive: boolean;
   checkedAt: string;
@@ -68,7 +80,8 @@ export type AITaskKey =
   | 'evidence_excerpt_summary'
   | 'evidence_criteria_classify'
   | 'user_text_fact_extract'
-  | 'preliminary_summary';
+  | 'preliminary_summary'
+  | 'local_text_probe';
 
 export interface HybridExecutionRequest {
   taskKey: AITaskKey;

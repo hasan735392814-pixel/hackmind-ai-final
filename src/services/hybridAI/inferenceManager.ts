@@ -636,12 +636,13 @@ export async function executeHybridInference<T = string>(
       includeThinking: boolean
     ): Promise<GenerateContentResult> => {
       const generationConfig = buildGenerationConfig(targetModel, includeThinking);
+      const onDeviceLang = capability.supportedOnDeviceLanguage ?? (locale === 'ar' ? 'ar' : 'en');
       const model = getGenerativeModel(ai, {
         mode: effectiveSdkMode,
         onDeviceParams: {
           createOptions: {
-            expectedInputs: [{ type: 'text', languages: [locale === 'ar' ? 'ar' : 'en'] }],
-            expectedOutputs: [{ type: 'text', languages: [locale === 'ar' ? 'ar' : 'en'] }]
+            expectedInputs: [{ type: 'text', languages: [onDeviceLang] }],
+            expectedOutputs: [{ type: 'text', languages: [onDeviceLang] }]
           }
         },
         inCloudParams: {
@@ -797,10 +798,44 @@ export async function executeHybridInference<T = string>(
         statusIndicator = 'CLOUD';
       }
     } else {
-      // Never claim ON-DEVICE in hybrid mode if SDK did not confirm InferenceSource.ON_DEVICE
+      // Never claim ON-DEVICE if SDK did not explicitly confirm InferenceSource.ON_DEVICE
       if (effectiveSdkMode === InferenceMode.ONLY_ON_DEVICE) {
-        statusIndicator = 'ON-DEVICE';
-        modelIdentifier = capability.localModelIdentityLabel;
+        const unconfirmedMsg =
+          locale === 'ar'
+            ? 'لم يؤكد Firebase AI Logic SDK مصدر الاستدلال المحلي (sdkInferenceSource غير محدد).'
+            : 'Firebase AI Logic SDK did not confirm InferenceSource.ON_DEVICE for ONLY_ON_DEVICE execution.';
+        await logAIExecution({
+          userId: request.userId,
+          emailVerified: request.emailVerified,
+          taskKey: request.taskKey,
+          statusIndicator: 'FAILED',
+          sdkInferenceSource: sdkSource,
+          requestedMode,
+          modelIdentifier: capability.localModelIdentityLabel,
+          durationMs,
+          fallbackOccurred: false,
+          failureCategory: 'model_unsupported',
+          failurePhase: currentPhase,
+          errorMessage: unconfirmedMsg,
+          resultPreview: rawText
+        });
+        return {
+          ok: false,
+          data: null,
+          rawText,
+          statusIndicator: 'FAILED',
+          sdkInferenceSource: sdkSource,
+          requestedMode,
+          effectiveSdkMode,
+          modelIdentifier: capability.localModelIdentityLabel,
+          requestedModelIdentifier: primaryCloudModelName,
+          executedAt,
+          durationMs,
+          fallbackOccurred: false,
+          failureCategory: 'model_unsupported',
+          failurePhase: currentPhase,
+          errorMessage: unconfirmedMsg
+        };
       } else {
         statusIndicator =
           requestedMode === InferenceMode.PREFER_ON_DEVICE ? 'FALLBACK TO CLOUD' : 'CLOUD';

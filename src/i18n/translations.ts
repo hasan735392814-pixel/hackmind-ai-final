@@ -162,6 +162,8 @@ export const translations = {
       helperClassifyCriteria: 'Classify into 4 Official Criteria',
       helperExtractFacts: 'Extract Concise Facts',
       helperPreliminarySummary: 'Short Preliminary Summary',
+      helperLocalTextProbe: 'Direct Text Prompt Probe (Plain Text)',
+      downloadLocalModelBtn: 'Download / Initialize On-Device Model',
       runHelperBtn: 'Run Selected Helper (1 Request)',
       helperQuotaSafeNote: 'Manual click only — never runs automatically on page load or evidence collection.'
     }
@@ -327,6 +329,8 @@ export const translations = {
       helperClassifyCriteria: 'التصنيف على المعايير الأربعة',
       helperExtractFacts: 'استخراج حقائق موجزة',
       helperPreliminarySummary: 'ملخص تمهيدي منظم',
+      helperLocalTextProbe: 'اختبار نصي مباشر على النموذج (نص حر)',
+      downloadLocalModelBtn: 'تنزيل / تهيئة النموذج المحلي',
       runHelperBtn: 'تشغيل الأداة المحددة (طلب واحد)',
       helperQuotaSafeNote: 'تعمل عند النقر اليدوي فقط — صفر استدعاءات تلقائية عند تحميل الصفحة أو جمع الأدلة.'
     }

@@ -15,6 +15,7 @@ import {
 } from '../services/firebase/firestoreService';
 import {
   detectDeviceCapability,
+  initializeOnDeviceModelWithProgress,
   triggerLocalModelRetry
 } from '../services/hybridAI/deviceCapability';
 import {
@@ -32,6 +33,7 @@ export function DiagnosticsPage() {
   const [capability, setCapability] = useState<DeviceCapabilityReport | null>(null);
   const [summary, setSummary] = useState<AIActivitySummary>(() => getAIActivitySummary());
   const [checking, setChecking] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [firestoreDiag, setFirestoreDiag] = useState<HackathonsDiagnosticsReport | null>(null);
   const [diagLoading, setDiagLoading] = useState(true);
   const [appCheckProbe, setAppCheckProbe] = useState<AppCheckTokenVerificationResult | null>(null);
@@ -56,6 +58,20 @@ export function DiagnosticsPage() {
       setCapability(cap);
     } finally {
       setChecking(false);
+    }
+  };
+
+  const initializeLocalModel = async () => {
+    setChecking(true);
+    setDownloadProgress(0);
+    try {
+      const cap = await initializeOnDeviceModelWithProgress(locale, (progress) => {
+        setDownloadProgress(progress);
+      });
+      setCapability(cap);
+    } finally {
+      setChecking(false);
+      setDownloadProgress(null);
     }
   };
 
@@ -124,10 +140,46 @@ export function DiagnosticsPage() {
         canUpdateConsent={Boolean(user && emailVerified)}
         onUpdateConsent={updateCloudConsent}
         onRecheckCapability={() => refreshCapability(true)}
+        onInitializeLocalModel={initializeLocalModel}
+        downloadProgress={downloadProgress}
         checkingCapability={checking}
         userId={user?.uid}
         emailVerified={emailVerified}
       />
+
+      {/* Live Desktop Chrome Gemini Nano Verification Protocol */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            {locale === 'ar'
+              ? 'بروتوكول التحقق الحقيقي من Gemini Nano على Desktop Chrome'
+              : 'Live Desktop Chrome Gemini Nano Verification Protocol'}
+          </h2>
+          <span className="font-mono text-[10px] text-slate-500">
+            {capability?.modelIdentityVerificationNote ||
+              (locale === 'ar'
+                ? 'واجهة window.LanguageModel لا تكشف رقم إصدار Nano تلقائياً'
+                : 'JS Prompt API does not self-certify exact Gemini Nano version')}
+          </span>
+        </div>
+        <ol className="list-decimal ps-5 space-y-1.5 text-slate-600 dark:text-slate-300 leading-relaxed">
+          <li>
+            {locale === 'ar'
+              ? 'افتح متصفح Desktop Chrome 139+ وفعّل flags: #optimization-guide-on-device-model (Enabled BypassPerfRequirement) و#prompt-api-for-gemini-nano (Enabled)، ثم أعد تشغيل المتصفح.'
+              : 'On Desktop Chrome 139+, enable chrome://flags/#optimization-guide-on-device-model (BypassPerfRequirement) and chrome://flags/#prompt-api-for-gemini-nano, then relaunch Chrome.'}
+          </li>
+          <li>
+            {locale === 'ar'
+              ? 'تحقق من chrome://on-device-internals لمعرفة إصدار النموذج الفعلي وحالة التنزيل. إذا ظهرت الحالة downloadable أعلاه، اضغط زر "تنزيل / تهيئة النموذج المحلي" لإطلاق initializeDeviceModel().'
+              : 'Inspect chrome://on-device-internals to confirm exact model version and download state. If availability shows downloadable above, click "Download / Initialize On-Device Model" to trigger initializeDeviceModel().'}
+          </li>
+          <li>
+            {locale === 'ar'
+              ? 'عندما تصبح الحالة available، اختر "اختبار نصي مباشر" وجرّب الأوضاع الأربعة: ONLY_ON_DEVICE (يجب أن يظهر sdkInferenceSource=on_device)، PREFER_ON_DEVICE (محلي مع تحويل سحابي فقط عند الموافقة)، PREFER_IN_CLOUD، وONLY_IN_CLOUD (يتطلب Cloud Consent).'
+              : 'Once available, select "Direct Text Prompt Probe" and test all 4 modes: ONLY_ON_DEVICE (verifies sdkInferenceSource=on_device without cloud), PREFER_ON_DEVICE, PREFER_IN_CLOUD, and ONLY_IN_CLOUD (consent-gated).'}
+          </li>
+        </ol>
+      </div>
 
       {/* Firebase Migration & Environment Readiness */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] p-4 flex flex-wrap items-center justify-between gap-4 text-xs">

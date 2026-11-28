@@ -99,9 +99,21 @@ describe('Firebase App Check Client Integration', () => {
     expect(infoSpy.mock.calls.flat().join(' ')).not.toContain('6Lc_ENV_ORDER_SITE_KEY');
   });
 
-  it('warns clearly without breaking workflows when VITE_RECAPTCHA_ENTERPRISE_SITE_KEY is missing', async () => {
+  it('warns clearly without breaking workflows when both env and config reCAPTCHA site keys are missing', async () => {
     vi.resetModules();
     vi.stubEnv('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY', '');
+    vi.doMock('../../firebase-applet-config.json', () => ({
+      default: {
+        projectId: 'hackmind-ai',
+        appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+        authDomain: 'hackmind-ai.firebaseapp.com',
+        firestoreDatabaseId: '(default)',
+        storageBucket: 'hackmind-ai.firebasestorage.app',
+        messagingSenderId: '695233244494',
+        measurementId: '',
+        recaptchaSiteKey: ''
+      }
+    }));
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const { getAppCheckStatus } = await import('../../src/services/firebase/config');
@@ -115,6 +127,23 @@ describe('Firebase App Check Client Integration', () => {
     expect(mockInitializeAppCheck).not.toHaveBeenCalled();
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0]?.[0]).toContain('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY');
+    vi.doUnmock('../../firebase-applet-config.json');
+  });
+
+  it('falls back to the verified recaptchaSiteKey in firebase-applet-config.json when env key is unset', async () => {
+    vi.resetModules();
+    vi.stubEnv('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY', '');
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const { getAppCheckStatus } = await import('../../src/services/firebase/config');
+    const status = getAppCheckStatus();
+
+    expect(status.initialized).toBe(true);
+    expect(status.provider).toBe('recaptcha_enterprise');
+    expect(status.siteKeyConfigured).toBe(true);
+    expect(status.siteKeySource).toBe('config');
+    expect(status.autoRefreshEnabled).toBe(true);
+    expect(mockInitializeAppCheck).toHaveBeenCalledTimes(1);
   });
 
   it('prevents duplicate App Check initialization across repeated calls / hot reload', async () => {
@@ -129,6 +158,9 @@ describe('Firebase App Check Client Integration', () => {
       resetAppCheckStateForTests
     } = await import('../../src/services/firebase/config');
     resetAppCheckStateForTests();
+    mockReCaptchaEnterpriseProvider.mockClear();
+    mockInitializeAppCheck.mockClear();
+    infoSpy.mockClear();
 
     const fakeSiteKey = '6Lc_PUBLIC_SITE_KEY_EXAMPLE_ONLY';
     const first = initAppCheckSafely({

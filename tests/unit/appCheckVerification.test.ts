@@ -86,7 +86,7 @@ describe('Firebase App Check Token Verification & AppId Diagnostics', () => {
   it('rejects dummy tokens returned alongside an App Check SDK error and classifies failure codes', async () => {
     vi.resetModules();
     vi.stubEnv('VITE_FIREBASE_API_KEY', 'test_api_key');
-    vi.stubEnv('VITE_FIREBASE_APP_ID', '1:695233244494:web:84d52ce65db1fba47fc21f');
+    vi.stubEnv('VITE_FIREBASE_APP_ID', '1:695233244494:web:unregistered0000000000');
     vi.stubEnv('VITE_FIREBASE_MESSAGING_SENDER_ID', '695233244494');
     vi.stubEnv('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY', '6LfmtSMuAAAAAFICAWBDLoeWRAoZrvkyIc-0OKMz');
     vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -98,7 +98,7 @@ describe('Firebase App Check Token Verification & AppId Diagnostics', () => {
     // Case 1: SDK returns a dummy token paired with an error (400 App not registered)
     mockGetToken.mockResolvedValueOnce({
       token: 'eyJhbGciOiJub25lIn0.eyJkdW1teSI6dHJ1ZX0.dummy_token_placeholder_123456',
-      error: new Error('AppCheck: 400 error. App not registered: 1:695233244494:web:84d52ce65db1fba47fc21f. (appCheck/fetch-status-error).')
+      error: new Error('AppCheck: 400 error. App not registered: 1:695233244494:web:unregistered0000000000. (appCheck/fetch-status-error).')
     });
     const notRegRes = await verifyAppCheckToken();
     expect(notRegRes.ok).toBe(false);
@@ -147,10 +147,10 @@ describe('Firebase App Check Token Verification & AppId Diagnostics', () => {
     expect(result.message).toContain('ais-dev-example.europe-west1.run.app');
   });
 
-  it('surfaces appIdMismatch truthfully when VITE_FIREBASE_APP_ID differs from firebase-applet-config.json', async () => {
+  it('surfaces appIdMismatch truthfully when VITE_FIREBASE_APP_ID differs from firebase-applet-config.json and reports match when aligned', async () => {
     vi.resetModules();
     vi.stubEnv('VITE_FIREBASE_API_KEY', 'test_api_key');
-    vi.stubEnv('VITE_FIREBASE_APP_ID', '1:695233244494:web:54c11e3a797bdc6c7fc21f');
+    vi.stubEnv('VITE_FIREBASE_APP_ID', '1:695233244494:web:mismatch000000000000');
     vi.stubEnv('VITE_FIREBASE_MESSAGING_SENDER_ID', '695233244494');
     vi.stubEnv('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY', '6LfmtSMuAAAAAFICAWBDLoeWRAoZrvkyIc-0OKMz');
     vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -158,8 +158,18 @@ describe('Firebase App Check Token Verification & AppId Diagnostics', () => {
     const { getFirebaseConfigStatus } = await import('../../src/services/firebase/config');
     const fbStatus = getFirebaseConfigStatus();
 
-    expect(fbStatus.appId).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
-    expect(fbStatus.appletConfigAppId).toBe('1:695233244494:web:84d52ce65db1fba47fc21f');
+    expect(fbStatus.appId).toBe('1:695233244494:web:mismatch000000000000');
+    expect(fbStatus.appletConfigAppId).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
     expect(fbStatus.appIdMismatch).toBe(true);
+
+    vi.resetModules();
+    vi.stubEnv('VITE_FIREBASE_APP_ID', '1:695233244494:web:54c11e3a797bdc6c7fc21f');
+    const { getFirebaseConfigStatus: getAlignedStatus } = await import(
+      '../../src/services/firebase/config'
+    );
+    const alignedStatus = getAlignedStatus();
+    expect(alignedStatus.appId).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
+    expect(alignedStatus.appletConfigAppId).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
+    expect(alignedStatus.appIdMismatch).toBe(false);
   });
 });

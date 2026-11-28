@@ -24,12 +24,15 @@ interface Props {
   canUpdateConsent: boolean;
   onUpdateConsent: (consent: boolean) => Promise<void>;
   onRecheckCapability?: () => Promise<void>;
+  onInitializeLocalModel?: () => Promise<void>;
+  downloadProgress?: number | null;
   checkingCapability?: boolean;
   userId?: string;
   emailVerified?: boolean;
 }
 
 type HybridTestTaskKey =
+  | 'local_text_probe'
   | 'preliminary_summary'
   | 'evidence_excerpt_summary'
   | 'evidence_criteria_classify'
@@ -47,6 +50,8 @@ export function HybridAIStatusPanel({
   canUpdateConsent,
   onUpdateConsent,
   onRecheckCapability,
+  onInitializeLocalModel,
+  downloadProgress = null,
   checkingCapability = false,
   userId,
   emailVerified
@@ -134,6 +139,7 @@ export function HybridAIStatusPanel({
   };
 
   const taskOptions: Array<{ key: HybridTestTaskKey; label: string }> = [
+    { key: 'local_text_probe', label: t.ai.helperLocalTextProbe },
     { key: 'preliminary_summary', label: t.ai.helperPreliminarySummary },
     { key: 'evidence_excerpt_summary', label: t.ai.helperSummarizeExcerpt },
     { key: 'evidence_criteria_classify', label: t.ai.helperClassifyCriteria },
@@ -176,16 +182,37 @@ export function HybridAIStatusPanel({
           <p className="text-xs text-slate-600 dark:text-slate-400">{t.ai.statusPanelSubtitle}</p>
         </div>
 
-        {onRecheckCapability && (
-          <button
-            type="button"
-            disabled={checkingCapability}
-            onClick={() => void onRecheckCapability()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${checkingCapability ? 'animate-spin' : ''}`} />
-            <span>{t.ai.retryLocalCheck}</span>
-          </button>
+        { (onRecheckCapability || onInitializeLocalModel) && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onInitializeLocalModel &&
+              (capability?.localAvailability === 'downloadable' ||
+                capability?.localAvailability === 'downloading') && (
+                <button
+                  type="button"
+                  disabled={checkingCapability}
+                  onClick={() => void onInitializeLocalModel()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingCapability ? 'animate-spin' : ''}`} />
+                  <span>
+                    {typeof downloadProgress === 'number'
+                      ? `${t.ai.downloadLocalModelBtn} (${Math.round(downloadProgress * 100)}%)`
+                      : t.ai.downloadLocalModelBtn}
+                  </span>
+                </button>
+              )}
+            {onRecheckCapability && (
+              <button
+                type="button"
+                disabled={checkingCapability}
+                onClick={() => void onRecheckCapability()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingCapability ? 'animate-spin' : ''}`} />
+                <span>{t.ai.retryLocalCheck}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -212,6 +239,18 @@ export function HybridAIStatusPanel({
           <div className="text-[11px] text-slate-500">
             {capability?.localModelIdentityLabel || t.ai.desktopNote}
           </div>
+          {capability && (
+            <div className="text-[10px] font-mono text-slate-400">
+              API: {capability.promptApiSurface ?? (capability.isChromePromptApiSupported ? 'window.LanguageModel' : 'none')}
+              {capability.supportedOnDeviceLanguage ? ` · lang=${capability.supportedOnDeviceLanguage}` : ''}
+              {capability.browserVersionLabel ? ` · ${capability.browserVersionLabel}` : ''}
+            </div>
+          )}
+          {capability?.modelParams && (
+            <div className="text-[10px] font-mono text-slate-400">
+              params: temp={capability.modelParams.defaultTemperature ?? 'n/a'}/{capability.modelParams.maxTemperature ?? 'n/a'} · topK={capability.modelParams.defaultTopK ?? 'n/a'}/{capability.modelParams.maxTopK ?? 'n/a'}
+            </div>
+          )}
         </div>
 
         <div className="space-y-1">
@@ -406,7 +445,18 @@ export function HybridAIStatusPanel({
           </div>
         </div>
 
-        {testResult && <InferenceResultBanner result={testResult} />}
+        {testResult && (
+          <div className="space-y-2">
+            <InferenceResultBanner result={testResult} />
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+              <span>requestedMode={testResult.requestedMode}</span>
+              <span>effectiveSdkMode={testResult.effectiveSdkMode ?? testResult.requestedMode}</span>
+              <span>sdkInferenceSource={testResult.sdkInferenceSource ?? 'unset'}</span>
+              <span>duration={Math.round(testResult.durationMs)}ms</span>
+              <span>fallback={String(testResult.fallbackOccurred)}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Last Output & Error Summary */}

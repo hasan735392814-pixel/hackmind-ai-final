@@ -248,6 +248,14 @@ export const PROMPT_REGISTRY: Record<AITaskKey, TaskPromptSpec> = {
     expectJson: true,
     systemInstruction:
       'Generate a concise structured preliminary project overview strictly from the supplied text without mentioning or evaluating videos. Return ONLY valid JSON: { headline: string, summary: string, highlights: string[], caveats: string[] }.'
+  },
+  local_text_probe: {
+    taskKey: 'local_text_probe',
+    recommendedMode: 'prefer_on_device',
+    useHeavyCloudModel: false,
+    expectJson: false,
+    systemInstruction:
+      'Respond concisely in 1-2 factual sentences verifying inference execution without fabricating model names or version numbers.'
   }
 };
 

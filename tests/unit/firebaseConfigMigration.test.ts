@@ -55,7 +55,9 @@ describe('Firebase Migration Config & Error Formatting', () => {
 
   it('defaults to project hackmind-ai and (default) database without hardcoding secrets', async () => {
     vi.resetModules();
+    const appletCfg = (await import('../../firebase-applet-config.json')).default;
     const {
+      TARGET_FIREBASE_APP_ID,
       TARGET_FIREBASE_PROJECT_ID,
       TARGET_FIRESTORE_DATABASE_ID,
       resolveFirebaseClientConfig
@@ -63,7 +65,11 @@ describe('Firebase Migration Config & Error Formatting', () => {
 
     const resolved = resolveFirebaseClientConfig({});
     expect(TARGET_FIREBASE_PROJECT_ID).toBe('hackmind-ai');
+    expect(TARGET_FIREBASE_APP_ID).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
     expect(TARGET_FIRESTORE_DATABASE_ID).toBe('(default)');
+    expect(appletCfg.projectId).toBe('hackmind-ai');
+    expect(appletCfg.appId).toBe('1:695233244494:web:54c11e3a797bdc6c7fc21f');
+    expect(appletCfg.firestoreDatabaseId).toBe('(default)');
     expect(resolved.projectId).toBe('hackmind-ai');
     expect(resolved.authDomain).toBe('hackmind-ai.firebaseapp.com');
     expect(resolved.storageBucket).toBe('hackmind-ai.firebasestorage.app');

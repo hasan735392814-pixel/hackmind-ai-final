@@ -585,7 +585,7 @@ describe('Hybrid AI Engine & Bilingual Parity', () => {
       siteKeySource: 'env',
       autoRefreshEnabled: true,
       debugModeEnabled: false,
-      appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+      appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
       hostname: 'localhost',
       lastTokenVerifiedAt: null,
       lastTokenError: null,
@@ -603,7 +603,7 @@ describe('Hybrid AI Engine & Bilingual Parity', () => {
                 errorCode: null,
                 message: 'Valid',
                 hostname: 'localhost',
-                appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+                appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
                 projectId: 'hackmind-ai',
                 verifiedAt: new Date().toISOString()
               }),
@@ -674,7 +674,7 @@ describe('Hybrid AI Engine & Bilingual Parity', () => {
       siteKeySource: 'env',
       autoRefreshEnabled: true,
       debugModeEnabled: false,
-      appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+      appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
       hostname: 'localhost',
       lastTokenVerifiedAt: null,
       lastTokenError: null,
@@ -687,7 +687,7 @@ describe('Hybrid AI Engine & Bilingual Parity', () => {
       errorCode: 'app_not_registered',
       message: 'App not registered in reCAPTCHA Enterprise',
       hostname: 'localhost',
-      appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+      appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
       projectId: 'hackmind-ai',
       verifiedAt: new Date().toISOString()
     });
@@ -813,5 +813,112 @@ describe('Hybrid AI Engine & Bilingual Parity', () => {
     expect(transientRes.failureCategory).toBe('transient_overload');
     expect(mockGenerateContent).toHaveBeenCalledTimes(1);
     expect(vi.mocked(getGenerativeModel)).toHaveBeenCalledTimes(1);
+  });
+
+  it('aligns Arabic UI locale with supported English LanguageModel availability and reads LanguageModel.params safely without claiming Gemini Nano 4', async () => {
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0.0.0 Safari/537.36',
+      onLine: true
+    });
+
+    const availabilityMock = vi.fn(async (opts?: { expectedOutputs?: Array<{ languages?: string[] }> }) => {
+      const lang = opts?.expectedOutputs?.[0]?.languages?.[0];
+      return lang === 'en' ? 'available' : 'unavailable';
+    });
+    const paramsMock = vi.fn().mockResolvedValue({
+      defaultTemperature: 1,
+      maxTemperature: 2,
+      defaultTopK: 3,
+      maxTopK: 128
+    });
+
+    (globalThis as Record<string, unknown>).LanguageModel = {
+      availability: availabilityMock,
+      params: paramsMock
+    };
+
+    const capability = await detectDeviceCapability('ar');
+    expect(capability.localAvailability).toBe('available');
+    expect(capability.supportedOnDeviceLanguage).toBe('en');
+    expect(capability.promptApiSurface).toBe('window.LanguageModel');
+    expect(capability.browserVersionLabel).toBe('Chrome/141.0.0.0');
+    expect(capability.modelParams).toEqual({
+      defaultTemperature: 1,
+      maxTemperature: 2,
+      defaultTopK: 3,
+      maxTopK: 128
+    });
+    expect(capability.localModelIdentityLabel).not.toContain('Gemini Nano 4');
+    expect(capability.modelIdentityVerificationNote).toContain('chrome://on-device-internals');
+
+    mockGenerateContent.mockResolvedValueOnce({
+      response: {
+        text: () => 'On-device plain text reply verified.',
+        inferenceSource: InferenceSource.ON_DEVICE
+      }
+    });
+
+    const res = await executeHybridInference<string>({
+      taskKey: 'local_text_probe',
+      prompt: 'Verify local Arabic UI fallback to en',
+      preferredMode: InferenceMode.ONLY_ON_DEVICE,
+      locale: 'ar',
+      cloudConsentGranted: false
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.statusIndicator).toBe('ON-DEVICE');
+    expect(res.sdkInferenceSource).toBe(InferenceSource.ON_DEVICE);
+    expect(res.data).toBe('On-device plain text reply verified.');
+
+    const passedConfig = vi.mocked(getGenerativeModel).mock.calls[0]?.[1] as {
+      mode?: InferenceMode;
+      onDeviceParams?: {
+        createOptions?: {
+          expectedInputs?: Array<{ languages?: string[] }>;
+          expectedOutputs?: Array<{ languages?: string[] }>;
+        };
+      };
+    };
+    expect(passedConfig.mode).toBe(InferenceMode.ONLY_ON_DEVICE);
+    expect(passedConfig.onDeviceParams?.createOptions?.expectedInputs?.[0]?.languages).toEqual(['en']);
+    expect(passedConfig.onDeviceParams?.createOptions?.expectedOutputs?.[0]?.languages).toEqual(['en']);
+  });
+
+  it('blocks PREFER_IN_CLOUD without consent and refuses to label ONLY_ON_DEVICE as ON-DEVICE if SDK inferenceSource is missing', async () => {
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/141.0.0.0',
+      onLine: true
+    });
+    (globalThis as Record<string, unknown>).LanguageModel = {
+      availability: vi.fn().mockResolvedValue('available')
+    };
+
+    const blocked = await executeHybridInference({
+      taskKey: 'local_text_probe',
+      prompt: 'Test PREFER_IN_CLOUD without consent',
+      preferredMode: InferenceMode.PREFER_IN_CLOUD,
+      cloudConsentGranted: false
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.failureCategory).toBe('consent');
+    expect(mockGenerateContent).not.toHaveBeenCalled();
+
+    mockGenerateContent.mockResolvedValueOnce({
+      response: {
+        text: () => 'Text without inferenceSource',
+        inferenceSource: undefined
+      }
+    });
+
+    const unconfirmed = await executeHybridInference({
+      taskKey: 'local_text_probe',
+      prompt: 'Check strict sdkInferenceSource requirement',
+      preferredMode: InferenceMode.ONLY_ON_DEVICE,
+      cloudConsentGranted: false
+    });
+    expect(unconfirmed.ok).toBe(false);
+    expect(unconfirmed.statusIndicator).toBe('FAILED');
+    expect(unconfirmed.sdkInferenceSource).toBeNull();
   });
 });

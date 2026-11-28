@@ -1,4 +1,5 @@
 import { getGenerativeModel, InferenceMode, type GenerateContentResult } from 'firebase/ai';
+import { detectDeviceCapability } from './deviceCapability';
 import { getFirebaseAIInstance } from './firebaseAI';
 
 export async function runOnDeviceSingleTurn(params: {
@@ -8,7 +9,8 @@ export async function runOnDeviceSingleTurn(params: {
   topK?: number;
 }): Promise<GenerateContentResult> {
   const ai = getFirebaseAIInstance();
-  const lang = params.locale === 'ar' ? 'ar' : 'en';
+  const capability = await detectDeviceCapability(params.locale ?? 'en');
+  const lang = capability.supportedOnDeviceLanguage ?? (params.locale === 'ar' ? 'ar' : 'en');
 
   const model = getGenerativeModel(ai, {
     mode: InferenceMode.ONLY_ON_DEVICE,

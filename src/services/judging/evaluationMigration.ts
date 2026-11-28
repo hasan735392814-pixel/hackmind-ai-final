@@ -112,6 +112,31 @@ export async function migrateLegacyEvaluationToSubcollection(
       explicitScale: existingDoc.scoreScale ?? parentData.scoreScale,
       inferLegacyZeroToTen: inferLegacySub
     });
+
+    const needsScaleUpgradeInFirestore =
+      !parentData.conflictOfInterest &&
+      (normalizedExisting.convertedFromScale === '0_to_10' ||
+        (existingDoc.scoreScale === '0_to_10' && normalizedExisting.score !== Number(existingDoc.score)) ||
+        (existingDoc.scoreScale === undefined && normalizedExisting.score !== Number(existingDoc.score)));
+
+    if (needsScaleUpgradeInFirestore) {
+      const criterionName = sanitizeString(existingDoc.criterionName || id, 120) || id;
+      const comment = sanitizeString(existingDoc.comment || '', 1000);
+      await setDoc(doc(firestore, 'evaluations', evaluationId, 'criteria', id), {
+        criterionId: existingDoc.criterionId || id,
+        evaluationId: existingDoc.evaluationId || evaluationId,
+        hackathonId: existingDoc.hackathonId || parentData.hackathonId,
+        submissionId: existingDoc.submissionId || parentData.submissionId,
+        judgeId: existingDoc.judgeId || parentData.judgeId,
+        criterionName,
+        weight: Number(existingDoc.weight),
+        score: normalizedExisting.score,
+        scoreScale: '0_to_100',
+        comment,
+        updatedAt: serverTimestamp()
+      });
+    }
+
     mergedForTotal.set(id, {
       criterionId: existingDoc.criterionId || id,
       criterionName: existingDoc.criterionName,

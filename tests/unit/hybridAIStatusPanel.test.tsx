@@ -87,7 +87,7 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             siteKeySource: 'env',
             autoRefreshEnabled: true,
             debugModeEnabled: false,
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             hostname: 'localhost',
             lastTokenVerifiedAt: null,
             lastTokenError: null,
@@ -97,8 +97,8 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             projectId: 'hackmind-ai',
             authDomain: 'hackmind-ai.firebaseapp.com',
             firestoreDatabaseId: '(default)',
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
-            appletConfigAppId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            appletConfigAppId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             appIdMismatch: false,
             configured: true,
             missingKeys: [],
@@ -224,7 +224,7 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             siteKeySource: 'env',
             autoRefreshEnabled: true,
             debugModeEnabled: false,
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             hostname: 'localhost',
             lastTokenVerifiedAt: null,
             lastTokenError: null,
@@ -234,8 +234,8 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             projectId: 'hackmind-ai',
             authDomain: 'hackmind-ai.firebaseapp.com',
             firestoreDatabaseId: '(default)',
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
-            appletConfigAppId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            appletConfigAppId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             appIdMismatch: false,
             configured: true,
             missingKeys: [],
@@ -304,7 +304,7 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             siteKeySource: 'env',
             autoRefreshEnabled: true,
             debugModeEnabled: false,
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             hostname: 'localhost',
             lastTokenVerifiedAt: null,
             lastTokenError: null,
@@ -314,8 +314,8 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
             projectId: 'hackmind-ai',
             authDomain: 'hackmind-ai.firebaseapp.com',
             firestoreDatabaseId: '(default)',
-            appId: '1:695233244494:web:84d52ce65db1fba47fc21f',
-            appletConfigAppId: '1:695233244494:web:84d52ce65db1fba47fc21f',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            appletConfigAppId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
             appIdMismatch: false,
             configured: true,
             missingKeys: [],
@@ -353,5 +353,106 @@ describe('HybridAIStatusPanel & OnDeviceQuickHelpersPanel (0 Auto Calls, Strict 
       disableModelFallback: true,
       cloudConsentGranted: true
     });
+  });
+
+  it('displays Prompt API surface, downloadable init button with progress, and plain-text probe telemetry', async () => {
+    const onInitializeLocalModel = vi.fn().mockResolvedValue(undefined);
+    mockExecuteHybridInference.mockResolvedValueOnce({
+      ok: true,
+      data: 'Verified plain text response from local model',
+      rawText: 'Verified plain text response from local model',
+      statusIndicator: 'ON-DEVICE',
+      sdkInferenceSource: InferenceSource.ON_DEVICE,
+      requestedMode: InferenceMode.ONLY_ON_DEVICE,
+      effectiveSdkMode: InferenceMode.ONLY_ON_DEVICE,
+      modelIdentifier: 'On-device AI — model identity not independently verified.',
+      executedAt: '2026-11-28T12:00:00.000Z',
+      durationMs: 38,
+      fallbackOccurred: false
+    });
+
+    render(
+      <LanguageProvider>
+        <HybridAIStatusPanel
+          capability={{
+            isDesktopEnvironment: true,
+            isChromePromptApiSupported: true,
+            localAvailability: 'downloadable',
+            localReasonCode: 'downloadable',
+            localModelIdentityLabel: 'On-device AI — model identity not independently verified.',
+            promptApiSurface: 'window.LanguageModel',
+            browserVersionLabel: 'Chrome/141.0.0.0',
+            supportedOnDeviceLanguage: 'en',
+            modelParams: {
+              defaultTemperature: 1,
+              maxTemperature: 2,
+              defaultTopK: 3,
+              maxTopK: 128
+            },
+            cloudOnline: true,
+            appCheckActive: true,
+            checkedAt: '2026-11-28T12:00:00.000Z',
+            details: 'Downloadable'
+          }}
+          summary={{
+            totalLocalExecutions: 0,
+            totalCloudExecutions: 0,
+            totalFallbacks: 0,
+            failedRequests: 0,
+            averageResponseMs: 0,
+            lastInferenceStatus: 'NONE',
+            lastExecutedAt: null,
+            recentLogs: []
+          }}
+          appCheck={{
+            initialized: true,
+            provider: 'recaptcha_enterprise',
+            siteKeyConfigured: true,
+            siteKeySource: 'config',
+            autoRefreshEnabled: true,
+            debugModeEnabled: false,
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            hostname: 'localhost',
+            lastTokenVerifiedAt: null,
+            lastTokenError: null,
+            reason: 'Active'
+          }}
+          fbConfig={{
+            projectId: 'hackmind-ai',
+            authDomain: 'hackmind-ai.firebaseapp.com',
+            firestoreDatabaseId: '(default)',
+            appId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            appletConfigAppId: '1:695233244494:web:54c11e3a797bdc6c7fc21f',
+            appIdMismatch: false,
+            configured: true,
+            missingKeys: [],
+            initialized: true,
+            source: 'env'
+          }}
+          cloudConsent={false}
+          canUpdateConsent={true}
+          onUpdateConsent={vi.fn().mockResolvedValue(undefined)}
+          onInitializeLocalModel={onInitializeLocalModel}
+          downloadProgress={0.5}
+        />
+      </LanguageProvider>
+    );
+
+    expect(screen.getByText(/API: window\.LanguageModel · lang=en · Chrome\/141\.0\.0\.0/i)).toBeTruthy();
+    expect(screen.getByText(/params: temp=1\/2 · topK=3\/128/i)).toBeTruthy();
+
+    const downloadBtn = screen.getByRole('button', { name: /Download \/ Initialize On-Device Model \(50%\)/i });
+    fireEvent.click(downloadBtn);
+    expect(onInitializeLocalModel).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText(/Hybrid Task/i), {
+      target: { value: 'local_text_probe' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Only On-Device/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Run Single Hybrid Test/i }));
+
+    await waitFor(() => expect(mockExecuteHybridInference).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText(/sdkInferenceSource=on_device/i)).toBeTruthy());
+    expect(screen.getByText(/requestedMode=only_on_device/i)).toBeTruthy();
   });
 });

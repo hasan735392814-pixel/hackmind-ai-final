@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,10 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '22'
           cache: 'npm'
 
       - name: Set up Java 21 (Temurin) for Firebase Emulator
@@ -32,6 +33,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --include=optional
 
+      - name: Show verified CI runtime versions
+        run: |
+          node -v
+          java -version
+          ./node_modules/.bin/firebase --version
+
       - name: Lint Firestore Security Rules
         run: npx eslint firestore.rules
 
@@ -39,10 +46,30 @@ jobs:
         run: npm run lint
 
       - name: Run unit, integration, and rules-spec tests
-        run: npm test
+        run: npx vitest run tests/unit tests/integration tests/security/firestoreRulesSpec.test.ts --reporter=verbose
 
       - name: Run Firestore Emulator security & concurrency test suite
-        run: ./node_modules/.bin/firebase emulators:exec --project demo-hackmind-test --only firestore "npx vitest run tests/security/firestoreRules.emulator.test.ts"
+        run: ./node_modules/.bin/firebase emulators:exec --project demo-hackmind-test --only firestore "npx vitest run tests/security/firestoreRules.emulator.test.ts --reporter=verbose --reporter=junit --outputFile=test-results/firestore-rules-junit.xml"
+
+      - name: Publish Firestore Emulator test summary
+        if: always()
+        run: |
+          echo "### Firestore Security Rules CI Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Java JDK: 21 (Temurin)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Emulator Target: \`demo-hackmind-test\` (Local Firestore Emulator only)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f test-results/firestore-rules-junit.xml ]; then
+            node -e '
+              const fs = require("fs");
+              const xml = fs.readFileSync("test-results/firestore-rules-junit.xml", "utf8");
+              const root = xml.match(/<testsuites[^>]*>/)?.[0] || "";
+              const getNum = (s, k) => Number(s.match(new RegExp(k + "=\"(\\d+)\""))?.[1] || 0);
+              const total = getNum(root, "tests");
+              const fail = getNum(root, "failures") + getNum(root, "errors");
+              const skip = [...xml.matchAll(/<testsuite[^>]*skipped="(\d+)"/g)].reduce((a, m) => a + Number(m[1]), 0);
+              const pass = Math.max(0, total - fail - skip);
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Emulator Test Cases: Total=${total}, Passed=${pass}, Failed=${fail}, Skipped=${skip}\n`);
+            '
+          fi
 
       - name: Verify production build
         run: npm run build
