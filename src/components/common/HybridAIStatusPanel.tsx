@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { InferenceMode } from 'firebase/ai';
 import { Play, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
@@ -27,6 +27,9 @@ interface Props {
   onInitializeLocalModel?: () => Promise<void>;
   downloadProgress?: number | null;
   checkingCapability?: boolean;
+  capabilityFeedback?: string | null;
+  capabilityError?: string | null;
+  scopeNotice?: string;
   userId?: string;
   emailVerified?: boolean;
 }
@@ -53,12 +56,16 @@ export function HybridAIStatusPanel({
   onInitializeLocalModel,
   downloadProgress = null,
   checkingCapability = false,
+  capabilityFeedback = null,
+  capabilityError = null,
+  scopeNotice,
   userId,
   emailVerified
 }: Props) {
   const { locale, t } = useLanguage();
   const isAr = locale === 'ar';
 
+  const [prevUserId, setPrevUserId] = useState<string | undefined>(userId);
   const [mode, setMode] = useState<InferenceMode>(InferenceMode.PREFER_ON_DEVICE);
   const [modelTier, setModelTier] = useState<'standard' | 'heavy'>('standard');
   const [selectedTask, setSelectedTask] = useState<HybridTestTaskKey>('preliminary_summary');
@@ -68,6 +75,32 @@ export function HybridAIStatusPanel({
     null
   );
   const [consentBusy, setConsentBusy] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
+
+  if (prevUserId !== userId) {
+    setPrevUserId(userId);
+    setTestResult(null);
+    setConsentError(null);
+    setRunningTest(false);
+    setConsentBusy(false);
+  }
+
+  const activeUserIdRef = useRef<string | undefined>(userId);
+  const consentOpIdRef = useRef(0);
+  const testOpIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    activeUserIdRef.current = userId;
+    consentOpIdRef.current += 1;
+    testOpIdRef.current += 1;
+  }, [userId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const configuredModels = getConfiguredCloudModels();
   const isHeavySelected = modelTier === 'heavy';
@@ -84,13 +117,46 @@ export function HybridAIStatusPanel({
       ? t.ai.fallbackBlockedConsent
       : t.ai.fallbackReady;
 
+  const appCheckVerificationLabel = !appCheck.initialized
+    ? isAr
+      ? 'إعدادات وقت التشغيل غير متوفرة · حالة App Check غير متحقق منها'
+      : 'Runtime configuration unavailable · App Check status unverified'
+    : appCheck.lastTokenError
+      ? isAr
+        ? 'المزوّد مهيأ · فشل التحقق من التوكن'
+        : 'Provider initialized · Token verification failed'
+      : appCheck.lastTokenVerifiedAt
+        ? isAr
+          ? `المزوّد مهيأ · تم التحقق من التوكن (${new Date(appCheck.lastTokenVerifiedAt).toLocaleTimeString()})`
+          : `Provider initialized · Token verified (${new Date(appCheck.lastTokenVerifiedAt).toLocaleTimeString()})`
+        : isAr
+          ? 'المزوّد مهيأ · لم يتم اختبار التحقق من التوكن'
+          : 'Provider initialized · Token verification not tested';
+
   const handleToggleConsent = async (next: boolean) => {
     if (!canUpdateConsent || consentBusy) return;
+    const requestUid = activeUserIdRef.current;
+    const opId = ++consentOpIdRef.current;
     setConsentBusy(true);
+    setConsentError(null);
     try {
       await onUpdateConsent(next);
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        activeUserIdRef.current === requestUid &&
+        consentOpIdRef.current === opId
+      ) {
+        setConsentError(err instanceof Error ? err.message : 'Failed to update cloud consent.');
+      }
     } finally {
-      setConsentBusy(false);
+      if (
+        mountedRef.current &&
+        activeUserIdRef.current === requestUid &&
+        consentOpIdRef.current === opId
+      ) {
+        setConsentBusy(false);
+      }
     }
   };
 
@@ -103,6 +169,8 @@ export function HybridAIStatusPanel({
 
   const handleRunTest = async () => {
     if (runningTest || !testInput.trim()) return;
+    const requestUid = activeUserIdRef.current;
+    const opId = ++testOpIdRef.current;
     setRunningTest(true);
     try {
       const prompt = buildTaskPrompt(
@@ -129,12 +197,24 @@ export function HybridAIStatusPanel({
               useHeavyCloudModel: false
             }),
         cloudConsentGranted: cloudConsent,
-        userId,
+        userId: requestUid,
         emailVerified
       });
-      setTestResult(res);
+      if (
+        mountedRef.current &&
+        activeUserIdRef.current === requestUid &&
+        testOpIdRef.current === opId
+      ) {
+        setTestResult(res);
+      }
     } finally {
-      setRunningTest(false);
+      if (
+        mountedRef.current &&
+        activeUserIdRef.current === requestUid &&
+        testOpIdRef.current === opId
+      ) {
+        setRunningTest(false);
+      }
     }
   };
 
@@ -180,16 +260,22 @@ export function HybridAIStatusPanel({
             </h2>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">{t.ai.statusPanelSubtitle}</p>
+          {scopeNotice && (
+            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">{scopeNotice}</p>
+          )}
         </div>
 
-        { (onRecheckCapability || onInitializeLocalModel) && (
+        {(onRecheckCapability || onInitializeLocalModel) && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {onInitializeLocalModel &&
+              capability?.isDesktopEnvironment &&
+              capability?.isChromePromptApiSupported &&
               (capability?.localAvailability === 'downloadable' ||
                 capability?.localAvailability === 'downloading') && (
                 <button
                   type="button"
                   disabled={checkingCapability}
+                  aria-busy={checkingCapability}
                   onClick={() => void onInitializeLocalModel()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
@@ -205,21 +291,53 @@ export function HybridAIStatusPanel({
               <button
                 type="button"
                 disabled={checkingCapability}
+                aria-busy={checkingCapability}
                 onClick={() => void onRecheckCapability()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checkingCapability ? 'animate-spin' : ''}`} />
-                <span>{t.ai.retryLocalCheck}</span>
+                <span>
+                  {checkingCapability
+                    ? isAr
+                      ? 'جارٍ إعادة فحص القدرات المحلية...'
+                      : 'Checking Local Model...'
+                    : t.ai.retryLocalCheck}
+                </span>
               </button>
             )}
           </div>
         )}
       </div>
 
+      {(capabilityError || capabilityFeedback) && (
+        <div className="space-y-2">
+          {capabilityError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+            >
+              {capabilityError}
+            </div>
+          )}
+          {capabilityFeedback && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 px-3 py-2 text-xs text-blue-800 dark:text-blue-200"
+            >
+              {capabilityFeedback}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 8-Signal Operational Status Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-4 text-xs">
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.hybridEngineState}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.hybridEngineState} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'النظام' : 'System'}</span>
+          </div>
           <div className="font-mono font-semibold text-slate-900 dark:text-white">
             {fbConfig.configured ? t.ai.engineEnabled : t.ai.engineLimited}
           </div>
@@ -229,9 +347,16 @@ export function HybridAIStatusPanel({
         </div>
 
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.localAvailability}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.localAvailability} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'المتصفح' : 'System'}</span>
+          </div>
           <div className="font-mono font-semibold text-slate-900 dark:text-white">
-            {capability?.localAvailability ?? 'checking...'}
+            {checkingCapability && !capability
+              ? isAr
+                ? 'جارٍ الفحص...'
+                : 'checking...'
+              : capability?.localAvailability ?? 'checking...'}
             {capability?.localReasonCode && capability.localReasonCode !== capability.localAvailability
               ? ` (${capability.localReasonCode})`
               : ''}
@@ -240,10 +365,15 @@ export function HybridAIStatusPanel({
             {capability?.localModelIdentityLabel || t.ai.desktopNote}
           </div>
           {capability && (
-            <div className="text-[10px] font-mono text-slate-400">
+            <div className="text-[10px] font-mono text-slate-400 break-words">
               API: {capability.promptApiSurface ?? (capability.isChromePromptApiSupported ? 'window.LanguageModel' : 'none')}
               {capability.supportedOnDeviceLanguage ? ` · lang=${capability.supportedOnDeviceLanguage}` : ''}
               {capability.browserVersionLabel ? ` · ${capability.browserVersionLabel}` : ''}
+            </div>
+          )}
+          {capability?.checkedAt && (
+            <div className="text-[10px] font-mono text-slate-400">
+              {isAr ? 'آخر فحص:' : 'checkedAt:'} {new Date(capability.checkedAt).toLocaleTimeString()}
             </div>
           )}
           {capability?.modelParams && (
@@ -254,7 +384,10 @@ export function HybridAIStatusPanel({
         </div>
 
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.lastSource}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.lastSource} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'المستخدم' : 'User'}</span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             {latestLog ? (
               <InferenceStatusBadge status={latestLog.statusIndicator} compact durationMs={latestLog.durationMs} />
@@ -280,29 +413,45 @@ export function HybridAIStatusPanel({
         </div>
 
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.cloudFallbackStatus}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.cloudFallbackStatus} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'المستخدم' : 'User + Network'}</span>
+          </div>
           <div className="font-mono font-semibold text-slate-900 dark:text-white">
             {cloudFallbackLabel}
           </div>
           <div className="text-[11px] text-slate-500">
-            {isAr
-              ? 'يتطلب اتصالاً نشطاً وموافقة سحابية صريحة.'
-              : 'Requires online connectivity and explicit cloud consent.'}
+            {capability?.localAvailability === 'mobile_unsupported'
+              ? isAr
+                ? 'على الهواتف يُعد عدم توفر Prompt API متوقعاً؛ يستخدم المسار السحابي عند تفعيل الموافقة.'
+                : 'On mobile browsers, Prompt API absence is expected; cloud AI handles inference when consent is granted.'
+              : isAr
+                ? 'يتطلب اتصالاً نشطاً وموافقة سحابية صريحة.'
+                : 'Requires online connectivity and explicit cloud consent.'}
           </div>
         </div>
 
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.appCheckStatusLabel}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.appCheckStatusLabel} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'النظام' : 'System'}</span>
+          </div>
           <div className="font-mono font-semibold text-slate-900 dark:text-white">
             {appCheck.initialized
               ? `${appCheck.provider} (autoRefresh=${String(appCheck.autoRefreshEnabled)})`
               : 'unconfigured'}
           </div>
+          <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+            {appCheckVerificationLabel}
+          </div>
           <div className="text-[11px] text-slate-500 truncate">{appCheck.reason}</div>
         </div>
 
         <div className="space-y-1">
-          <div className="text-slate-500 dark:text-slate-400">{t.ai.consentStateLabel}</div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {t.ai.consentStateLabel} ·{' '}
+            <span className="font-mono text-[10px]">{isAr ? 'المستخدم' : 'User'}</span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`font-mono font-semibold ${
@@ -324,6 +473,11 @@ export function HybridAIStatusPanel({
               </button>
             )}
           </div>
+          {consentError && (
+            <div role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+              {consentError}
+            </div>
+          )}
           <div className="text-[11px] text-slate-500">
             {!canUpdateConsent
               ? isAr

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatFirebaseAuthError } from '../../src/utils/firebaseErrors';
 
 const mockGetFirestore = vi.fn(() => ({}));
+const mockInitializeFirestore = vi.fn(() => ({}));
 const mockInitializeApp = vi.fn((opts: Record<string, unknown>) => ({ options: opts }));
 
 vi.mock('firebase/app', () => ({
@@ -19,6 +20,7 @@ vi.mock('firebase/app-check', () => ({
 
 vi.mock('firebase/firestore', () => ({
   getFirestore: mockGetFirestore,
+  initializeFirestore: mockInitializeFirestore,
   doc: vi.fn(() => ({})),
   getDocFromServer: vi.fn().mockResolvedValue({})
 }));
@@ -95,6 +97,11 @@ describe('Firebase Migration Config & Error Formatting', () => {
     expect(status.configured).toBe(true);
     expect(status.projectId).toBe('hackmind-ai');
     expect(status.firestoreDatabaseId).toBe('(default)');
+    expect(mockInitializeFirestore).toHaveBeenCalledTimes(1);
+    expect(mockInitializeFirestore).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ experimentalForceLongPolling: true })
+    );
     expect(mockGetFirestore).toHaveBeenCalledTimes(1);
     expect(mockGetFirestore.mock.calls[0]).toHaveLength(1);
   });

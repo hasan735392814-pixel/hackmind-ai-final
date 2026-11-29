@@ -1,5 +1,10 @@
 import { InferenceMode, InferenceSource } from 'firebase/ai';
 import { generateFirestoreId } from '../../utils/validation';
+import {
+  auth,
+  firebaseConfig,
+  getFirebaseConfigStatus
+} from '../firebase/config';
 import { recordAIUsageInFirestore } from '../firebase/firestoreService';
 import { redactSecrets } from '../github/repoInspector';
 import type {
@@ -11,28 +16,260 @@ import type {
   TruthfulInferenceStatus
 } from './types';
 
-const STORAGE_KEY = 'hackmind_ai_diagnostics_logs_v1';
+// Legacy v1 global key is intentionally never deleted or overwritten to preserve historical browser records.
+export const LEGACY_DIAGNOSTICS_STORAGE_KEY = 'hackmind_ai_diagnostics_logs_v1';
+const SCOPED_STORAGE_KEY_PREFIX = 'hackmind_ai_diagnostics_logs_v2';
+const INCOMPLETE_CONFIG_SEGMENT = 'incomplete_config';
 const MAX_LOCAL_LOGS = 50;
 
-function readStoredLogs(): AIExecutionLogItem[] {
-  if (typeof localStorage === 'undefined') return [];
+export interface AIActivityScope {
+  userId?: string | null;
+  projectId?: string | null;
+  appId?: string | null;
+}
+
+export type AIStorageErrorCode =
+  | 'none'
+  | 'unavailable'
+  | 'corrupt_json'
+  | 'security'
+  | 'quota'
+  | 'unknown';
+
+export interface AIStorageStatus {
+  available: boolean;
+  lastErrorCode: AIStorageErrorCode;
+  warningMessage: string | null;
+}
+
+export interface ClearLogsResult {
+  cleared: boolean;
+  errorCode: AIStorageErrorCode;
+  warningMessage: string | null;
+}
+
+const DEFAULT_OK_STORAGE_STATUS: AIStorageStatus = {
+  available: true,
+  lastErrorCode: 'none',
+  warningMessage: null
+};
+
+const storageStatusByKey = new Map<string, AIStorageStatus>();
+
+function normalizeScopePart(value: string): string {
+  return value.trim().replace(/[^a-zA-Z0-9._:@()-]/g, '_');
+}
+
+function isNonEmptyIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function resolveScope(scope?: AIActivityScope): {
+  projectId: string | null;
+  appId: string | null;
+  configComplete: boolean;
+  userMode: 'uid' | 'signed_out' | 'unscoped_anonymous';
+  uid: string | null;
+} {
+  const status = typeof getFirebaseConfigStatus === 'function' ? getFirebaseConfigStatus() : null;
+
+  const hasExplicitProject = Boolean(scope && 'projectId' in scope);
+  const rawProjectId = hasExplicitProject
+    ? scope?.projectId
+    : (status?.projectId ?? firebaseConfig?.projectId);
+
+  const hasExplicitApp = Boolean(scope && 'appId' in scope);
+  const rawAppId = hasExplicitApp ? scope?.appId : status?.appId;
+
+  const projectValid = isNonEmptyIdentifier(rawProjectId);
+  const appValid = isNonEmptyIdentifier(rawAppId);
+
+  const projectId = projectValid ? normalizeScopePart(rawProjectId) : null;
+  const appId = appValid ? normalizeScopePart(rawAppId) : null;
+  const configComplete = Boolean(projectId && appId);
+
+  if (scope && 'userId' in scope) {
+    const cleanUid = typeof scope.userId === 'string' ? scope.userId.trim() : '';
+    if (cleanUid) {
+      return { projectId, appId, configComplete, userMode: 'uid', uid: cleanUid };
+    }
+    return { projectId, appId, configComplete, userMode: 'signed_out', uid: null };
+  }
+
+  const currentAuthUid =
+    typeof auth?.currentUser?.uid === 'string' ? auth.currentUser.uid.trim() : '';
+  if (currentAuthUid) {
+    return { projectId, appId, configComplete, userMode: 'uid', uid: currentAuthUid };
+  }
+
+  return { projectId, appId, configComplete, userMode: 'unscoped_anonymous', uid: null };
+}
+
+export function getScopedDiagnosticsStorageKey(scope?: AIActivityScope): string | null {
+  const resolved = resolveScope(scope);
+  if (resolved.userMode === 'signed_out') {
+    return null;
+  }
+
+  const configNamespace = resolved.configComplete
+    ? `${resolved.projectId}:${resolved.appId}`
+    : `${INCOMPLETE_CONFIG_SEGMENT}:${resolved.projectId ?? 'missing_project'}:${resolved.appId ?? 'missing_app'}`;
+
+  if (resolved.userMode === 'uid' && resolved.uid) {
+    return `${SCOPED_STORAGE_KEY_PREFIX}:${configNamespace}:uid:${normalizeScopePart(resolved.uid)}`;
+  }
+  return `${SCOPED_STORAGE_KEY_PREFIX}:${configNamespace}:unauthenticated`;
+}
+
+function classifyStorageError(err: unknown): {
+  code: AIStorageErrorCode;
+  available: boolean;
+  message: string;
+} {
+  const name =
+    err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = `${name} ${msg}`.toLowerCase();
+
+  if (
+    name === 'QuotaExceededError' ||
+    name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    lower.includes('quota')
+  ) {
+    return {
+      code: 'quota',
+      available: true,
+      message:
+        'Browser storage quota exceeded; the latest diagnostic log entry could not be persisted locally.'
+    };
+  }
+  if (name === 'SecurityError' || lower.includes('security') || lower.includes('access is denied')) {
+    return {
+      code: 'security',
+      available: false,
+      message:
+        'Browser localStorage access was blocked by security/privacy settings; local history could not be read or saved.'
+    };
+  }
+  return {
+    code: 'unknown',
+    available: false,
+    message: 'Local diagnostic storage failed unexpectedly; existing browser records were left untouched.'
+  };
+}
+
+function readStoredLogs(storageKey: string | null): AIExecutionLogItem[] {
+  if (!storageKey) return [];
+  if (typeof localStorage === 'undefined') {
+    storageStatusByKey.set(storageKey, {
+      available: false,
+      lastErrorCode: 'unavailable',
+      warningMessage: 'Browser localStorage is unavailable in this environment; local history is disabled.'
+    });
+    return [];
+  }
+
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
+    raw = localStorage.getItem(storageKey);
+  } catch (err) {
+    const classified = classifyStorageError(err);
+    storageStatusByKey.set(storageKey, {
+      available: classified.available,
+      lastErrorCode: classified.code,
+      warningMessage: classified.message
+    });
+    return [];
+  }
+
+  if (!raw) {
+    const prev = storageStatusByKey.get(storageKey);
+    if (prev && (prev.lastErrorCode === 'corrupt_json' || prev.lastErrorCode === 'security' || prev.lastErrorCode === 'unavailable')) {
+      storageStatusByKey.delete(storageKey);
+    }
+    return [];
+  }
+
+  try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AIExecutionLogItem[]) : [];
+    if (!Array.isArray(parsed)) {
+      storageStatusByKey.set(storageKey, {
+        available: true,
+        lastErrorCode: 'corrupt_json',
+        warningMessage:
+          'Stored local AI diagnostic logs contained an unexpected format and were left untouched without crashing.'
+      });
+      return [];
+    }
+    const prev = storageStatusByKey.get(storageKey);
+    if (prev && (prev.lastErrorCode === 'corrupt_json' || prev.lastErrorCode === 'security' || prev.lastErrorCode === 'unavailable')) {
+      storageStatusByKey.delete(storageKey);
+    }
+    return parsed.filter(
+      (item): item is AIExecutionLogItem =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as AIExecutionLogItem).id === 'string' &&
+        typeof (item as AIExecutionLogItem).statusIndicator === 'string'
+    );
   } catch {
+    storageStatusByKey.set(storageKey, {
+      available: true,
+      lastErrorCode: 'corrupt_json',
+      warningMessage:
+        'Stored local AI diagnostic JSON is corrupted; existing raw data was preserved untouched and is not displayed.'
+    });
     return [];
   }
 }
 
-function writeStoredLogs(logs: AIExecutionLogItem[]): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(logs.slice(0, MAX_LOCAL_LOGS)));
-  } catch {
-    // Ignore storage quota errors
+function writeStoredLogs(
+  storageKey: string | null,
+  logs: AIExecutionLogItem[]
+): { saved: boolean; status: AIStorageStatus } {
+  if (!storageKey) {
+    return { saved: false, status: DEFAULT_OK_STORAGE_STATUS };
   }
+  if (typeof localStorage === 'undefined') {
+    const status: AIStorageStatus = {
+      available: false,
+      lastErrorCode: 'unavailable',
+      warningMessage:
+        'Browser localStorage is unavailable; the latest diagnostic entry could not be persisted locally.'
+    };
+    storageStatusByKey.set(storageKey, status);
+    return { saved: false, status };
+  }
+
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(logs.slice(0, MAX_LOCAL_LOGS)));
+    storageStatusByKey.set(storageKey, DEFAULT_OK_STORAGE_STATUS);
+    return { saved: true, status: DEFAULT_OK_STORAGE_STATUS };
+  } catch (err) {
+    const classified = classifyStorageError(err);
+    const status: AIStorageStatus = {
+      available: classified.available,
+      lastErrorCode: classified.code,
+      warningMessage: classified.message
+    };
+    storageStatusByKey.set(storageKey, status);
+    return { saved: false, status };
+  }
+}
+
+export function getAIStorageStatus(scope?: AIActivityScope): AIStorageStatus {
+  const storageKey = getScopedDiagnosticsStorageKey(scope);
+  if (!storageKey) {
+    return DEFAULT_OK_STORAGE_STATUS;
+  }
+  if (typeof localStorage === 'undefined') {
+    return {
+      available: false,
+      lastErrorCode: 'unavailable',
+      warningMessage: 'Browser localStorage is unavailable in this environment; local history is disabled.'
+    };
+  }
+  return storageStatusByKey.get(storageKey) ?? DEFAULT_OK_STORAGE_STATUS;
 }
 
 const listeners = new Set<() => void>();
@@ -42,8 +279,9 @@ export function subscribeAIActivity(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function getAIActivitySummary(): AIActivitySummary {
-  const logs = readStoredLogs();
+export function getAIActivitySummary(scope?: AIActivityScope): AIActivitySummary {
+  const storageKey = getScopedDiagnosticsStorageKey(scope);
+  const logs = readStoredLogs(storageKey);
   let totalLocalExecutions = 0;
   let totalCloudExecutions = 0;
   let totalFallbacks = 0;
@@ -65,7 +303,11 @@ export function getAIActivitySummary(): AIActivitySummary {
     if (item.fallbackOccurred) {
       totalFallbacks += 1;
     }
-    if (typeof item.durationMs === 'number' && item.durationMs >= 0) {
+    if (
+      typeof item.durationMs === 'number' &&
+      Number.isFinite(item.durationMs) &&
+      item.durationMs >= 0
+    ) {
       durationSum += item.durationMs;
       durationCount += 1;
     }
@@ -110,7 +352,7 @@ export async function logAIExecution(params: {
     sdkInferenceSource: params.sdkInferenceSource ?? null,
     requestedMode: params.requestedMode,
     modelIdentifier: params.modelIdentifier,
-    durationMs: Math.round(params.durationMs),
+    durationMs: Number.isFinite(params.durationMs) ? Math.max(0, Math.round(params.durationMs)) : 0,
     fallbackOccurred: params.fallbackOccurred,
     fallbackReason: params.fallbackReason,
     ...(params.failureCategory ? { failureCategory: params.failureCategory } : {}),
@@ -120,8 +362,21 @@ export async function logAIExecution(params: {
     executedAt: new Date().toISOString()
   };
 
-  const existing = readStoredLogs();
-  writeStoredLogs([entry, ...existing]);
+  const storageKey = getScopedDiagnosticsStorageKey(
+    params.userId !== undefined ? { userId: params.userId } : undefined
+  );
+  const existing = readStoredLogs(storageKey);
+  const prevReadStatus = storageKey ? storageStatusByKey.get(storageKey) : undefined;
+  if (prevReadStatus?.lastErrorCode === 'corrupt_json') {
+    // Preserve corrupted raw record untouched instead of silently overwriting it.
+    storageStatusByKey.set(storageKey!, {
+      ...prevReadStatus,
+      warningMessage:
+        'Stored local AI diagnostic JSON is corrupted; existing data was preserved untouched and new entries cannot be appended locally.'
+    });
+  } else {
+    writeStoredLogs(storageKey, [entry, ...existing]);
+  }
   listeners.forEach((fn) => fn());
 
   if (params.userId && params.emailVerified) {
@@ -147,9 +402,40 @@ export async function logAIExecution(params: {
   }
 }
 
-export function clearLocalAILogs(): void {
-  if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY);
+export function clearLocalAILogs(scope?: AIActivityScope): ClearLogsResult {
+  const storageKey = getScopedDiagnosticsStorageKey(scope);
+  if (!storageKey) {
+    return { cleared: false, errorCode: 'none', warningMessage: null };
   }
-  listeners.forEach((fn) => fn());
+  if (typeof localStorage === 'undefined') {
+    const status: AIStorageStatus = {
+      available: false,
+      lastErrorCode: 'unavailable',
+      warningMessage: 'Browser localStorage is unavailable; local history could not be cleared.'
+    };
+    storageStatusByKey.set(storageKey, status);
+    listeners.forEach((fn) => fn());
+    return { cleared: false, errorCode: 'unavailable', warningMessage: status.warningMessage };
+  }
+
+  try {
+    localStorage.removeItem(storageKey);
+    storageStatusByKey.set(storageKey, DEFAULT_OK_STORAGE_STATUS);
+    listeners.forEach((fn) => fn());
+    return { cleared: true, errorCode: 'none', warningMessage: null };
+  } catch (err) {
+    const classified = classifyStorageError(err);
+    const status: AIStorageStatus = {
+      available: classified.available,
+      lastErrorCode: classified.code,
+      warningMessage: classified.message
+    };
+    storageStatusByKey.set(storageKey, status);
+    listeners.forEach((fn) => fn());
+    return {
+      cleared: false,
+      errorCode: classified.code,
+      warningMessage: classified.message
+    };
+  }
 }

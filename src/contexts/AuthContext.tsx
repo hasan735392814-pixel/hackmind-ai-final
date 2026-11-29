@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode
 } from 'react';
@@ -212,6 +213,8 @@ export async function syncUserRecordsOnAuth(
   }
 }
 
+const MAX_AUTO_RECOVERY_ATTEMPTS = 3;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -220,21 +223,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [emailVerified, setEmailVerified] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const activeUidRef = useRef<string | null>(null);
+  const authEpochRef = useRef(0);
+
+  const isCurrentAuthSession = useCallback((expectedUid: string, expectedEpoch: number): boolean => {
+    if (authEpochRef.current !== expectedEpoch) return false;
+    if (activeUidRef.current !== expectedUid) return false;
+    if (auth && auth.currentUser?.uid !== expectedUid) return false;
+    return true;
+  }, []);
+
   const loadUserRecords = useCallback(
     async (firebaseUser: User | null, defaults?: AuthSyncDefaults) => {
       if (!firebaseUser) {
+        activeUidRef.current = null;
+        authEpochRef.current += 1;
         setProfile(null);
         setPrivateInfo(null);
         setIsAdmin(false);
         return;
       }
 
+      if (activeUidRef.current !== firebaseUser.uid) {
+        activeUidRef.current = firebaseUser.uid;
+        authEpochRef.current += 1;
+      }
+      const capturedEpoch = authEpochRef.current;
+
       const synced = await syncUserRecordsOnAuth(firebaseUser, defaults);
+      if (!isCurrentAuthSession(firebaseUser.uid, capturedEpoch)) {
+        return;
+      }
       setProfile(synced.profile);
       setPrivateInfo(synced.privateInfo);
       setIsAdmin(synced.isAdmin);
     },
-    []
+    [isCurrentAuthSession]
   );
 
   useEffect(() => {
@@ -242,17 +266,126 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let onlineHandler: (() => void) | null = null;
+
+    const clearRecoveryListeners = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (onlineHandler && typeof window !== 'undefined') {
+        window.removeEventListener('online', onlineHandler);
+        onlineHandler = null;
+      }
+    };
+
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      clearRecoveryListeners();
+
+      const nextUid = firebaseUser?.uid ?? null;
+      if (activeUidRef.current !== nextUid) {
+        activeUidRef.current = nextUid;
+        authEpochRef.current += 1;
+      }
+      const sessionEpoch = authEpochRef.current;
+
       if (firebaseUser && !firebaseUser.emailVerified) {
         await firebaseUser.reload().catch(() => {});
       }
+      if (disposed || authEpochRef.current !== sessionEpoch || activeUidRef.current !== nextUid) {
+        return;
+      }
+      if (auth && nextUid !== null && auth.currentUser?.uid !== nextUid) {
+        return;
+      }
+
       setUser(firebaseUser);
       setEmailVerified(Boolean(firebaseUser?.emailVerified));
-      await loadUserRecords(firebaseUser);
-      setLoading(false);
+
+      if (!firebaseUser) {
+        setProfile(null);
+        setPrivateInfo(null);
+        setIsAdmin(false);
+        setLoading(false);
+        return;
+      }
+
+      let recoveryAttempts = 0;
+      let recoveryInFlight = false;
+
+      const runHydration = async (trigger: 'initial' | 'timer' | 'online') => {
+        if (disposed || !isCurrentAuthSession(firebaseUser.uid, sessionEpoch)) {
+          clearRecoveryListeners();
+          return;
+        }
+        if (trigger !== 'initial') {
+          if (recoveryInFlight || recoveryAttempts >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+            if (recoveryAttempts >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+              clearRecoveryListeners();
+            }
+            return;
+          }
+          recoveryAttempts += 1;
+          if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+        }
+
+        recoveryInFlight = true;
+        let synced: Awaited<ReturnType<typeof syncUserRecordsOnAuth>>;
+        try {
+          synced = await syncUserRecordsOnAuth(firebaseUser);
+        } finally {
+          recoveryInFlight = false;
+        }
+
+        if (disposed || !isCurrentAuthSession(firebaseUser.uid, sessionEpoch)) {
+          clearRecoveryListeners();
+          return;
+        }
+
+        setProfile(synced.profile);
+        setPrivateInfo(synced.privateInfo);
+        setIsAdmin(synced.isAdmin);
+
+        const missingVerifiedRecords =
+          firebaseUser.emailVerified && (!synced.profile || !synced.privateInfo);
+        if (!missingVerifiedRecords || recoveryAttempts >= MAX_AUTO_RECOVERY_ATTEMPTS) {
+          clearRecoveryListeners();
+          return;
+        }
+
+        if (typeof window !== 'undefined' && !onlineHandler) {
+          onlineHandler = () => {
+            void runHydration('online');
+          };
+          window.addEventListener('online', onlineHandler);
+        }
+
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          const delayMs =
+            recoveryAttempts === 0 ? 3_000 : recoveryAttempts === 1 ? 8_000 : 15_000;
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            void runHydration('timer');
+          }, delayMs);
+        }
+      };
+
+      await runHydration('initial');
+      if (!disposed && isCurrentAuthSession(firebaseUser.uid, sessionEpoch)) {
+        setLoading(false);
+      }
     });
-    return () => unsub();
-  }, [loadUserRecords]);
+    return () => {
+      disposed = true;
+      clearRecoveryListeners();
+      unsub();
+    };
+  }, [isCurrentAuthSession]);
 
   const requireAuthInstance = () => {
     if (!auth) {
@@ -328,11 +461,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const reloadUserAndProfile = async () => {
     if (!auth?.currentUser) return;
+    const targetUid = auth.currentUser.uid;
+    activeUidRef.current = targetUid;
+    authEpochRef.current += 1;
+    const capturedEpoch = authEpochRef.current;
+
     await auth.currentUser.reload();
     const refreshed = auth.currentUser;
+    if (!refreshed || !isCurrentAuthSession(targetUid, capturedEpoch)) return;
     if (refreshed.emailVerified) {
       await refreshed.getIdToken(true);
     }
+    if (!isCurrentAuthSession(targetUid, capturedEpoch)) return;
     setUser(refreshed);
     setEmailVerified(Boolean(refreshed.emailVerified));
     await loadUserRecords(refreshed);
@@ -340,9 +480,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateCloudConsent = async (consent: boolean) => {
     if (!user || !user.emailVerified) return;
+    const targetUid = user.uid;
+    const capturedEpoch = authEpochRef.current;
+    if (!isCurrentAuthSession(targetUid, capturedEpoch)) return;
     await upsertUserPrivateInfo(
       {
-        uid: user.uid,
+        uid: targetUid,
         email: privateInfo?.email || user.email || '',
         notificationsEnabled: privateInfo?.notificationsEnabled ?? true,
         aiCloudConsent: consent,
@@ -350,14 +493,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       !privateInfo
     );
-    const updated = await getUserPrivateInfo(user.uid).catch(() => null);
+    const updated = await getUserPrivateInfo(targetUid).catch(() => null);
+    if (!isCurrentAuthSession(targetUid, capturedEpoch)) return;
     setPrivateInfo(updated);
   };
 
   const logout = async () => {
+    activeUidRef.current = null;
+    authEpochRef.current += 1;
     if (auth) {
       await signOut(auth);
     }
+    setUser(null);
+    setEmailVerified(false);
     setProfile(null);
     setPrivateInfo(null);
     setIsAdmin(false);

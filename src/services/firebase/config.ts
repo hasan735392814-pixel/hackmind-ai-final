@@ -6,6 +6,7 @@ import {
   getDocFromServer,
   type Firestore
 } from 'firebase/firestore';
+import * as firestoreSdk from 'firebase/firestore';
 import {
   getToken,
   initializeAppCheck,
@@ -244,9 +245,135 @@ function getAppCheckRuntimeState(): AppCheckRuntimeState {
   return g[APP_CHECK_STATE_SYMBOL];
 }
 
+const APP_CHECK_PROVIDER_TIMEOUT_MS = 3_500;
+const APP_CHECK_TIMEOUT_COOLDOWN_MS = 30_000;
+let appCheckProviderCooldownUntil = 0;
+let appCheckCooldownGeneration = 0;
+let bypassAppCheckCooldownOnce = false;
+let standardTokenGeneration = 0;
+let inFlightStandardToken: { generation: number; promise: Promise<unknown> } | null = null;
+
 export function resetAppCheckStateForTests(): void {
   const g = globalThis as Record<symbol, AppCheckRuntimeState | undefined>;
   delete g[APP_CHECK_STATE_SYMBOL];
+  appCheckProviderCooldownUntil = 0;
+  appCheckCooldownGeneration = 0;
+  bypassAppCheckCooldownOnce = false;
+  standardTokenGeneration = 0;
+  inFlightStandardToken = null;
+}
+
+function wrapAppCheckProviderWithTimeout(
+  provider: ReCaptchaEnterpriseProvider,
+  hostname: string
+): ReCaptchaEnterpriseProvider {
+  const providerObj = provider as unknown as {
+    getToken?: (isLimitedUse?: boolean) => Promise<unknown>;
+  };
+  if (typeof providerObj.getToken !== 'function') {
+    return provider;
+  }
+  const originalGetToken = providerObj.getToken.bind(provider);
+  providerObj.getToken = async (isLimitedUse?: boolean) => {
+    // Limited-use App Check token requests are completely isolated from standard token state/cooldown
+    if (isLimitedUse === true) {
+      const limitedPromise = Promise.resolve(originalGetToken(true));
+      limitedPromise.catch(() => {});
+      let limitedTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        return await Promise.race([
+          limitedPromise,
+          new Promise<never>((_resolve, reject) => {
+            limitedTimer = setTimeout(() => {
+              reject(
+                new Error(
+                  `App Check limited-use token acquisition timed out after ${Math.round(APP_CHECK_PROVIDER_TIMEOUT_MS / 1000)}s on "${hostname || 'current host'}".`
+                )
+              );
+            }, APP_CHECK_PROVIDER_TIMEOUT_MS);
+          })
+        ]);
+      } finally {
+        if (limitedTimer) {
+          clearTimeout(limitedTimer);
+        }
+      }
+    }
+
+    const bypassCooldown = bypassAppCheckCooldownOnce;
+    bypassAppCheckCooldownOnce = false;
+
+    if (!bypassCooldown && Date.now() < appCheckProviderCooldownUntil) {
+      throw new Error(
+        `App Check reCAPTCHA Enterprise temporarily skipped after prior timeout on "${hostname || 'current host'}".`
+      );
+    }
+
+    let activeGeneration: number;
+    let activePromise: Promise<unknown>;
+
+    if (!bypassCooldown && inFlightStandardToken) {
+      activeGeneration = inFlightStandardToken.generation;
+      activePromise = inFlightStandardToken.promise;
+    } else {
+      activeGeneration = ++standardTokenGeneration;
+      const rawPromise = Promise.resolve(originalGetToken(isLimitedUse));
+      activePromise = rawPromise.then(
+        (result) => {
+          if (inFlightStandardToken?.generation === activeGeneration) {
+            inFlightStandardToken = null;
+          }
+          // Race-safe late settlement: only clear cooldown if no newer standard request superseded it
+          if (
+            standardTokenGeneration === activeGeneration &&
+            appCheckCooldownGeneration === activeGeneration
+          ) {
+            appCheckProviderCooldownUntil = 0;
+            appCheckCooldownGeneration = 0;
+          }
+          return result;
+        },
+        (err) => {
+          if (inFlightStandardToken?.generation === activeGeneration) {
+            inFlightStandardToken = null;
+          }
+          throw err;
+        }
+      );
+      activePromise.catch(() => {});
+      inFlightStandardToken = { generation: activeGeneration, promise: activePromise };
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const tokenResult = await Promise.race([
+        activePromise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            if (standardTokenGeneration === activeGeneration) {
+              appCheckProviderCooldownUntil = Date.now() + APP_CHECK_TIMEOUT_COOLDOWN_MS;
+              appCheckCooldownGeneration = activeGeneration;
+            }
+            reject(
+              new Error(
+                `App Check reCAPTCHA Enterprise token acquisition timed out after ${Math.round(APP_CHECK_PROVIDER_TIMEOUT_MS / 1000)}s on "${hostname || 'current host'}".`
+              )
+            );
+          }, APP_CHECK_PROVIDER_TIMEOUT_MS);
+        })
+      ]);
+      if (standardTokenGeneration === activeGeneration) {
+        appCheckProviderCooldownUntil = 0;
+        appCheckCooldownGeneration = 0;
+      }
+      return tokenResult;
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+  return provider;
 }
 
 export function initAppCheckSafely(overrides?: {
@@ -301,8 +428,12 @@ export function initAppCheckSafely(overrides?: {
     }
 
     if (siteKey) {
+      const provider = wrapAppCheckProviderWithTimeout(
+        new ReCaptchaEnterpriseProvider(siteKey),
+        getCurrentBrowserHostname()
+      );
       state.instance = initializeAppCheck(firebaseApp, {
-        provider: new ReCaptchaEnterpriseProvider(siteKey),
+        provider,
         isTokenAutoRefreshEnabled: true
       });
       state.status = {
@@ -431,6 +562,9 @@ export async function verifyAppCheckToken(options?: {
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
+    if (options?.forceRefresh) {
+      bypassAppCheckCooldownOnce = true;
+    }
     const tokenPromise = getToken(state.instance, Boolean(options?.forceRefresh));
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -519,19 +653,51 @@ export async function verifyAppCheckToken(options?: {
       projectId,
       verifiedAt
     };
+  } finally {
+    bypassAppCheckCooldownOnce = false;
   }
 }
 
 // Initialize App Check before Firestore, Auth, Remote Config, or Firebase AI Logic instances
 initAppCheckSafely();
 
-const usesNamedDatabase =
-  Boolean(resolvedClientConfig.firestoreDatabaseId) &&
-  resolvedClientConfig.firestoreDatabaseId !== TARGET_FIRESTORE_DATABASE_ID;
+function initFirestoreSafely(): Firestore {
+  const databaseId = resolvedClientConfig.firestoreDatabaseId;
+  const usesNamedDatabase =
+    Boolean(databaseId) && databaseId !== TARGET_FIRESTORE_DATABASE_ID;
 
-export const db: Firestore = usesNamedDatabase
-  ? getFirestore(firebaseApp, resolvedClientConfig.firestoreDatabaseId)
-  : getFirestore(firebaseApp);
+  try {
+    const maybeInitializeFirestore = (
+      firestoreSdk as unknown as {
+        initializeFirestore?: (
+          app: FirebaseApp,
+          settings: { experimentalForceLongPolling?: boolean },
+          databaseId?: string
+        ) => Firestore;
+      }
+    ).initializeFirestore;
+
+    if (typeof maybeInitializeFirestore === 'function') {
+      if (usesNamedDatabase) {
+        maybeInitializeFirestore(
+          firebaseApp,
+          { experimentalForceLongPolling: true },
+          databaseId
+        );
+      } else {
+        maybeInitializeFirestore(firebaseApp, { experimentalForceLongPolling: true });
+      }
+    }
+  } catch {
+    // Reuse existing Firestore instance if already initialized (e.g., HMR) or partially mocked in unit tests
+  }
+
+  return usesNamedDatabase
+    ? getFirestore(firebaseApp, databaseId)
+    : getFirestore(firebaseApp);
+}
+
+export const db: Firestore = initFirestoreSafely();
 
 function initAuthSafely(): Auth | null {
   try {

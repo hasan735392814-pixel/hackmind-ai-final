@@ -128,7 +128,7 @@ export function OverviewDashboard() {
     };
   }, [user]);
 
-  const aiSummary = getAIActivitySummary();
+  const aiSummary = getAIActivitySummary({ userId: user?.uid ?? null });
   const effectiveRole = isAdmin ? 'admin' : profile?.approvedRole || 'participant';
 
   const formatSingleMetric = (val: number | null) =>

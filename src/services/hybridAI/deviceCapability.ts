@@ -8,6 +8,11 @@ import type {
   OnDeviceModelParamsSnapshot
 } from './types';
 
+export interface OnDeviceModelInitReport extends DeviceCapabilityReport {
+  initializationSucceeded?: boolean;
+  initializationError?: string;
+}
+
 interface ChromeLanguageModelGlobal {
   availability?: (options?: Record<string, unknown>) => Promise<string>;
   create?: (options?: Record<string, unknown>) => Promise<{
@@ -58,12 +63,40 @@ function hasLegacyWindowAiLanguageModel(): boolean {
   return Boolean(g.ai && typeof g.ai.languageModel === 'object');
 }
 
+const PROBE_TIMEOUT_MS = 8_000;
+const INIT_TIMEOUT_MS = 60_000;
+
+const inFlightCapabilityByLocale = new Map<'en' | 'ar', Promise<DeviceCapabilityReport>>();
+let inFlightModelInit: Promise<OnDeviceModelInitReport> | null = null;
+
+function withCapabilityTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function readLanguageModelParams(
   languageModel: ChromeLanguageModelGlobal
 ): Promise<OnDeviceModelParamsSnapshot | null> {
   if (typeof languageModel.params !== 'function') return null;
   try {
-    const raw = await languageModel.params();
+    const raw = await withCapabilityTimeout(
+      Promise.resolve(languageModel.params()),
+      PROBE_TIMEOUT_MS,
+      'Prompt API params check'
+    );
     if (!raw || typeof raw !== 'object') return null;
     return {
       ...(typeof raw.defaultTemperature === 'number'
@@ -106,9 +139,7 @@ export function isLocalModelNotInitializedMessage(rawMessage: string): boolean {
   );
 }
 
-export async function detectDeviceCapability(
-  locale: 'en' | 'ar' = 'en'
-): Promise<DeviceCapabilityReport> {
+async function runDetectDeviceCapability(locale: 'en' | 'ar'): Promise<DeviceCapabilityReport> {
   const isDesktop = detectDesktopEnvironment();
   const browserVersionLabel = detectBrowserVersionLabel();
   const cloudOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -166,12 +197,22 @@ export async function detectDeviceCapability(
       expectedOutputs: [{ type: 'text', languages: [supportedOnDeviceLanguage] }]
     };
 
-    let rawAvailability = await languageModel.availability(createOptions);
+    let rawAvailability = await withCapabilityTimeout(
+      Promise.resolve(languageModel.availability(createOptions)),
+      PROBE_TIMEOUT_MS,
+      'Prompt API availability check'
+    );
     if (rawAvailability === 'unavailable' && locale === 'ar') {
-      rawAvailability = await languageModel.availability({
-        expectedInputs: [{ type: 'text', languages: ['en'] }],
-        expectedOutputs: [{ type: 'text', languages: ['en'] }]
-      });
+      rawAvailability = await withCapabilityTimeout(
+        Promise.resolve(
+          languageModel.availability({
+            expectedInputs: [{ type: 'text', languages: ['en'] }],
+            expectedOutputs: [{ type: 'text', languages: ['en'] }]
+          })
+        ),
+        PROBE_TIMEOUT_MS,
+        'Prompt API availability check (en fallback)'
+      );
       if (rawAvailability !== 'unavailable') {
         supportedOnDeviceLanguage = 'en';
       }
@@ -270,15 +311,42 @@ export async function detectDeviceCapability(
   }
 }
 
+export async function detectDeviceCapability(
+  locale: 'en' | 'ar' = 'en'
+): Promise<DeviceCapabilityReport> {
+  const existing = inFlightCapabilityByLocale.get(locale);
+  if (existing) return existing;
+
+  const task = runDetectDeviceCapability(locale).finally(() => {
+    if (inFlightCapabilityByLocale.get(locale) === task) {
+      inFlightCapabilityByLocale.delete(locale);
+    }
+  });
+  inFlightCapabilityByLocale.set(locale, task);
+  return task;
+}
+
 export async function initializeOnDeviceModelWithProgress(
   locale: 'en' | 'ar' = 'en',
   onDownloadProgress?: (progress: number) => void
-): Promise<DeviceCapabilityReport> {
-  const initialReport = await detectDeviceCapability(locale);
-  const lang = initialReport.supportedOnDeviceLanguage ?? (locale === 'ar' ? 'ar' : 'en');
-  let createErrorMessage = '';
+): Promise<OnDeviceModelInitReport> {
+  if (inFlightModelInit) {
+    return inFlightModelInit;
+  }
 
-  if (initialReport.isChromePromptApiSupported) {
+  const runInit = async (): Promise<OnDeviceModelInitReport> => {
+    const initialReport = await detectDeviceCapability(locale);
+    if (!initialReport.isDesktopEnvironment || !initialReport.isChromePromptApiSupported) {
+      return {
+        ...initialReport,
+        initializationSucceeded: false,
+        initializationError: initialReport.details
+      };
+    }
+
+    const lang = initialReport.supportedOnDeviceLanguage ?? (locale === 'ar' ? 'ar' : 'en');
+    let createErrorMessage = '';
+
     try {
       const ai = getFirebaseAIInstance();
       const model = getGenerativeModel(ai, {
@@ -292,45 +360,106 @@ export async function initializeOnDeviceModelWithProgress(
       });
 
       if (typeof model.initializeDeviceModel === 'function') {
-        await model.initializeDeviceModel((progressValue) => {
-          onDownloadProgress?.(progressValue);
-        });
+        await withCapabilityTimeout(
+          Promise.resolve(
+            model.initializeDeviceModel((progressValue) => {
+              onDownloadProgress?.(progressValue);
+            })
+          ),
+          INIT_TIMEOUT_MS,
+          'On-device model initialization'
+        );
       } else {
         const languageModel = getGlobalLanguageModel();
-        if (languageModel && typeof languageModel.create === 'function') {
-          const session = await languageModel.create({
+        if (!languageModel || typeof languageModel.create !== 'function') {
+          throw new Error('Prompt API session creation is unavailable in this browser runtime.');
+        }
+
+        let timedOut = false;
+        const createPromise = Promise.resolve(
+          languageModel.create({
             expectedInputs: [{ type: 'text', languages: [lang] }],
             expectedOutputs: [{ type: 'text', languages: [lang] }],
             ...(onDownloadProgress
               ? {
-                  monitor: (m: { addEventListener: (ev: string, cb: (e: { loaded: number }) => void) => void }) => {
+                  monitor: (m: {
+                    addEventListener: (ev: string, cb: (e: { loaded: number }) => void) => void;
+                  }) => {
                     m.addEventListener('downloadprogress', (e) => onDownloadProgress(e.loaded));
                   }
                 }
               : {})
-          });
-          session.destroy?.();
-        }
+          })
+        ).then((createdSession) => {
+          if (timedOut) {
+            createdSession?.destroy?.();
+          }
+          return createdSession;
+        });
+
+        const session = await withCapabilityTimeout(
+          createPromise,
+          INIT_TIMEOUT_MS,
+          'Prompt API model session creation'
+        ).catch((timeoutOrCreateErr) => {
+          timedOut = true;
+          throw timeoutOrCreateErr;
+        });
+        session?.destroy?.();
       }
     } catch (err) {
-      createErrorMessage = err instanceof Error ? err.message : String(err || '');
+      createErrorMessage =
+        err instanceof Error ? err.message : String(err || 'On-device model initialization failed.');
     }
-  }
 
-  const report = await detectDeviceCapability(locale);
-  if (createErrorMessage && report.localAvailability !== 'available') {
-    const insufficient = isInsufficientResourcesMessage(createErrorMessage);
+    const report = await detectDeviceCapability(locale);
+    if (createErrorMessage && report.localAvailability !== 'available') {
+      const insufficient = isInsufficientResourcesMessage(createErrorMessage);
+      return {
+        ...report,
+        localReasonCode: insufficient
+          ? 'insufficient_resources'
+          : report.localReasonCode ?? 'not_initialized',
+        details: `${report.details} (${createErrorMessage})`,
+        initializationSucceeded: false,
+        initializationError: createErrorMessage
+      };
+    }
+
+    if (
+      !createErrorMessage &&
+      report.localAvailability !== 'available' &&
+      report.localAvailability !== 'downloading'
+    ) {
+      const incompleteMessage =
+        'On-device model initialization completed without making the local model available.';
+      return {
+        ...report,
+        details: `${report.details} (${incompleteMessage})`,
+        initializationSucceeded: false,
+        initializationError: incompleteMessage
+      };
+    }
+
     return {
       ...report,
-      localReasonCode: insufficient
-        ? 'insufficient_resources'
-        : report.localReasonCode ?? 'not_initialized',
-      details: `${report.details} (${createErrorMessage})`
+      initializationSucceeded: true
     };
-  }
-  return report;
+  };
+
+  const task = runInit().finally(() => {
+    if (inFlightModelInit === task) {
+      inFlightModelInit = null;
+    }
+  });
+  inFlightModelInit = task;
+  return task;
 }
 
+/**
+ * Performs a safe, non-destructive browser capability recheck without starting
+ * an automatic on-device model download/initialization or calling cloud inference.
+ */
 export async function triggerLocalModelRetry(locale: 'en' | 'ar' = 'en'): Promise<DeviceCapabilityReport> {
-  return initializeOnDeviceModelWithProgress(locale);
+  return detectDeviceCapability(locale);
 }
