@@ -1,25 +1,48 @@
 # HACKMIND AI — Firestore Zero-Trust Security Specification
 
-## 1. Data Invariants
-1. **Admin Authority Isolation**: Users cannot self-assign `admin` privileges via `/users/{userId}` or any client-writable collection. Admin access requires either an entry in `/admins/{uid}` (no client writes allowed) or the verified bootstrap administrator email (`admin@example.test` with `email_verified == true`).
-2. **PII Split-Collection Isolation**: Email addresses and private consent preferences live exclusively in `/users/{userId}/private/{docId}` and are readable/writable only by the owner or verified admin. `/users/{userId}` contains zero PII.
-3. **Email Verification Gate**: All standard write operations require `request.auth != null && request.auth.token.email_verified == true`.
-4. **Immutable Ownership & Timestamps**: `organizerId`, `ownerId`, `userId`, `judgeId`, `actorId`, and `createdAt` are immutable after creation; `createdAt == request.time` on create and `updatedAt == request.time` on update.
-5. **Relational Parent Verification**: Registrations, teams, projects, submissions, judge assignments, evaluations, and results verify parent document existence via `exists()` / `get()` on create.
-6. **Terminal State Locking**: Completed hackathons (`status == 'completed'`) and submitted evaluations (`status == 'submitted'`) cannot be silently overwritten by non-admins.
-7. **Evaluation Authority**: Only an assigned judge (who is NOT a member of the team and has declared no conflict) can create/update their own `/evaluations/{submissionId}_{judgeId}` document.
-8. **Query-Enforced List Rules**: Every `allow list` rule evaluates `resource.data` directly (zero `get()` calls inside `list`) so unindexed/unauthorized scraping is rejected by Firestore.
+This document describes intended security invariants and representative adversarial cases for the current `firestore.rules`. The rules file is authoritative. Test every material rule change with the Firestore Emulator Suite.
 
-## 2. The "Dirty Dozen" Adversarial Payloads
-1. **Privilege Escalation (Ghost Admin Field)**: `POST /users/u1` with `{ accountRole: "admin" }` or `{ isAdmin: true }`. -> **DENIED** (enum + `keys().hasOnly()`).
-2. **Admin Collection Poisoning**: `POST /admins/u1` by authenticated non-admin user. -> **DENIED** (`allow write: if false`).
-3. **Unverified Email Spoofing**: `POST /hackathons/h1` with `email: "admin@example.test"` and `email_verified: false`. -> **DENIED** (`email_verified == true` required).
-4. **PII Cross-User Read**: `GET /users/u2/private/info` by `u1`. -> **DENIED** (`isOwner(userId) || isAdmin()`).
-5. **Owner Spoofing on Hackathon Create**: `POST /hackathons/h1` by `u1` with `organizerId: "u2"`. -> **DENIED** (`incoming().organizerId == request.auth.uid`).
-6. **Timestamp Forgery**: `POST /hackathons/h1` with backdated `createdAt` != `request.time`. -> **DENIED**.
-7. **Path ID Poisoning**: `POST /teams/bad$id!with*junk` (>128 chars or invalid regex). -> **DENIED** (`isValidId()`).
-8. **Shadow Update Ghost Field**: `PATCH /users/u1` adding `verifiedBadge: true`. -> **DENIED** (`affectedKeys().hasOnly(...)` + `isValidUserProfile`).
-9. **Orphaned Submission**: `POST /submissions/s1` referencing nonexistent `hackathonId: "missing"`. -> **DENIED** (`exists()` parent check).
-10. **Self-Judging Conflict**: Judge attempts `POST /evaluations/s1_j1` on a submission where `j1` is in `submission.memberIds`. -> **DENIED**.
-11. **Terminal State Mutation**: Participant updates `submissions/s1` after `status == 'evaluated'` or hackathon `status == 'completed'`. -> **DENIED**.
-12. **Blanket List Scraping**: `LIST /registrations` or `LIST /notifications` without scoping to `userId` or `organizerId`. -> **DENIED** (`resource.data` enforcement).
+## 1. Data and authorization invariants
+
+1. **Administrator isolation:** administrator access requires a verified signed-in user and an existing `/admins/{uid}` document. Client writes to `/admins` are denied. There is no hardcoded bootstrap-email fallback in the current rules. Create or change administrator records only through a trusted out-of-band process.
+2. **Role separation:** `requestedRole` is not administrator or organizer approval. User-created profiles are constrained to the participant role; elevated organizer access depends on the approved role or administrator status.
+3. **Private-data isolation:** public profile documents and `/users/{uid}/private/{docId}` are separate. Private documents are restricted to the owner and verified administrators under the matching rules.
+4. **Verified identity:** protected writes check the Firebase Auth `email_verified` claim. Authorization is still specific to each collection and operation.
+5. **Ownership and parent checks:** protected documents validate ownership and relevant parent records according to their collection-specific rules.
+6. **State transitions:** hackathon, registration, submission, assignment, and evaluation updates are constrained by the allowed transitions in `firestore.rules`.
+7. **Judge independence:** evaluation access is constrained by judge assignment, submission membership, organizer scope, and conflict-of-interest state.
+8. **Query authorization:** list access is evaluated against the query and the applicable `resource.data` predicates. A client must issue queries that satisfy the rules; rules are not post-query filters.
+
+## 2. Evaluation storage and authority
+
+- V2 criterion documents are stored at `/evaluations/{evaluationId}/criteria/{criterionId}`.
+- The parent V2 evaluation document has an empty `criteriaScores` list; individual criterion documents carry the criterion ID, parent IDs, judge ID, criterion name, weight, score, and update timestamp.
+- Criterion documents are checked against the parent evaluation and applicable hackathon rubric by the rules.
+- The application hydrates criterion documents and recomputes weighted totals when reading normalized evaluations.
+- The browser remains the source of submitted evaluation data and calculated display/cache totals. The current repository does not establish a trusted server-side scoring service or authoritative server-generated ranking pipeline.
+
+The legacy `v1_inline` format and migration helper remain for compatibility. Their presence does not mean new V2 writes use inline criterion arrays or that historical records have already been migrated.
+
+## 3. Representative adversarial cases
+
+These are security scenarios to retain in automated tests. Expected outcomes must be confirmed by the current emulator suite for the exact operation and payload.
+
+1. **Privilege escalation:** a participant attempts to add `accountRole: "admin"` or an unapproved elevated role to their own profile.
+2. **Administrator collection poisoning:** a signed-in non-admin attempts to create, update, or delete `/admins/{uid}`.
+3. **Email-claim spoofing:** a user with `email_verified: false` attempts an operation requiring a verified identity.
+4. **Private-data cross-read:** user A attempts to read user B's private profile document.
+5. **Organizer ownership spoofing:** a user attempts to create a hackathon with another user's `organizerId`.
+6. **Timestamp forgery:** a client supplies a creation or update timestamp that does not satisfy the rule's timestamp requirement.
+7. **Invalid document ID:** a client attempts to use a malformed or oversized ID.
+8. **Unexpected-field injection:** a client adds a field not permitted by the collection's schema or update allowlist.
+9. **Orphaned child record:** a client creates a registration, team, submission, assignment, or evaluation with a missing or mismatched parent.
+10. **Self-judging:** a team member attempts to act as an independent judge for their own submission.
+11. **Terminal-state mutation:** a user attempts a forbidden mutation after a submission, evaluation, or hackathon reaches a locked state.
+12. **Unscoped list access:** a user attempts to list private or role-restricted records without satisfying the applicable query constraints.
+
+## 4. Test and deployment boundary
+
+- Run `npx eslint firestore.rules` for static rules linting.
+- Run `npm run test:rules` for the Firestore Emulator suite; this requires Java 21 or the runtime specified by the CI workflow.
+- Check the CI run associated with the exact commit before describing a test suite as passing.
+- Emulator tests do not deploy rules. Production deployment is a separate, explicitly approved operation.
