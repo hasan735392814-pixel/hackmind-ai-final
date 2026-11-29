@@ -1,55 +1,69 @@
-# Firebase Setup Guide (`hackmind-ai` — Spark Plan)
+# Firebase Setup Guide — `hackmind-ai`
 
-This application targets Firebase project **`hackmind-ai`** and its **`(default)`** Cloud Firestore database on the **Spark (free)** plan. Client credentials are loaded from `VITE_FIREBASE_*` environment variables (never hardcoded into the repository).
+## Target project and database
+The repository targets Firebase project **`hackmind-ai`** and Cloud Firestore database **`(default)`**. The client configuration in `src/services/firebase/config.ts` defaults to these values. It can select a named database only when a non-default database ID is explicitly supplied; the documented project setup uses the default database.
 
-## 1. Local Environment Variables (`.env.local`)
-Copy `.env.example` to `.env.local` and paste the public Web App values from **Firebase Console → Project Settings → General → Your apps**:
+The project has been intended to remain compatible with the Firebase Spark plan. This is not a guarantee that every optional integration, model, quota, App Check/reCAPTCHA configuration, or future usage is free or available on Spark. Check the Firebase and Google Cloud consoles before enabling a service. Do not upgrade the project or enable billing as part of routine setup.
+
+## 1. Local web-app configuration
+Copy `.env.example` to `.env.local` and provide the Web App configuration from **Firebase Console → Project settings → General → Your apps**:
+
 - `VITE_FIREBASE_API_KEY`
 - `VITE_FIREBASE_AUTH_DOMAIN=hackmind-ai.firebaseapp.com`
 - `VITE_FIREBASE_PROJECT_ID=hackmind-ai`
 - `VITE_FIREBASE_STORAGE_BUCKET=hackmind-ai.firebasestorage.app`
 - `VITE_FIREBASE_MESSAGING_SENDER_ID`
 - `VITE_FIREBASE_APP_ID`
-- `VITE_FIREBASE_MEASUREMENT_ID` (optional — leave unset if Analytics is unused)
-- `VITE_FIREBASE_FIRESTORE_DATABASE_ID=(default)`
-- `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` (from Firebase Console → App Check)
+- `VITE_FIREBASE_MEASUREMENT_ID` (optional)
+- `VITE_FIREBASE_FIRESTORE_DATABASE_ID=(default)` (optional when using the default)
+- `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` (only when configuring the App Check provider)
 
-## 2. Cloud Firestore Database & Rules
-1. Confirm the **`(default)`** Firestore database exists in Firebase Console (Spark plan allows a single `(default)` database).
-2. Deploy security rules and composite indexes when ready:
+The API key and Firebase web-app identifiers are client configuration values, not substitutes for security rules. Never commit `.env.local`, service-account credentials, private keys, or server secrets.
+
+## 2. Firestore setup and deployment
+1. Confirm the `(default)` database exists in Firebase Console.
+2. Review `firestore.rules` and `firestore.indexes.json`.
+3. Run the local lint and emulator tests described in `TESTING.md`.
+4. Only after explicit approval, deploy the reviewed rules/indexes using the Firebase CLI:
    ```bash
    firebase use hackmind-ai
    firebase deploy --only firestore:rules,firestore:indexes
    ```
-3. Before deploying, verify rules locally:
-   ```bash
-   npx eslint firestore.rules
-   ```
 
-## 3. Authentication Providers & Authorized Domains
-1. In **Firebase Console → Authentication → Sign-in method**:
-   - Enable **Email/Password**.
-   - Enable **Google** sign-in.
-2. In **Authentication → Settings → Authorized domains**, verify your active preview/production hostnames are listed alongside `localhost` and `hackmind-ai.firebaseapp.com`:
-   - `ais-dev-z7epuy3wk5ayykjz2broun-291877706997.europe-west1.run.app`
-   - `ais-pre-z7epuy3wk5ayykjz2broun-291877706997.europe-west1.run.app`
-3. Note: Zero-trust Firestore rules require `request.auth.token.email_verified == true` for standard writes.
+The commands above are instructions, not evidence that deployment has occurred. Do not run a deployment without explicit approval.
 
-## 4. Firebase App Check (reCAPTCHA Enterprise)
-1. Register the `hackmind-ai` Web App in **App Check** using **reCAPTCHA Enterprise**.
-2. Add the preview/production hostnames to the reCAPTCHA Enterprise **Domain list** in Google Cloud / reCAPTCHA settings and set `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` in `.env.local`.
-3. Keep enforcement disabled until you confirm valid client App Check tokens in `/app/diagnostics`.
+## 3. Authentication and authorized domains
+In **Firebase Console → Authentication → Sign-in method**, configure the providers the application uses (Email/Password and Google). Under **Authentication → Settings → Authorized domains**, confirm that the actual preview and production hostnames are listed. The repository has previously documented these preview hosts; verify that they are still the active hosts before adding or relying on them:
 
-## 5. Firebase AI Logic & Remote Config
-1. Enable **Firebase AI Logic (Gemini Developer API)** in Firebase Console for `hackmind-ai`.
-2. Optional **Remote Config** parameters:
-   - `ai_cloud_model` (default `gemini-3.5-flash-lite`)
-   - `ai_heavy_cloud_model` (default `gemini-4-hydrogen`)
-   - `ai_default_inference_mode` (`prefer_on_device`)
-   - `ai_limited_use_appcheck` (`false`)
+- `ais-dev-z7epuy3wk5ayykjz2broun-291877706997.europe-west1.run.app`
+- `ais-pre-z7epuy3wk5ayykjz2broun-291877706997.europe-west1.run.app`
+- `hackmind-ai.ai.studio` (when used as the active application host)
 
-## 6. First Platform Admin Bootstrapping
-Because `/admins/{uid}` blocks all client writes (`allow create, update, delete: if false;`), create your initial admin record once from **Firebase Console → Firestore → `(default)`**:
+Protected Firestore writes depend on the authenticated user's email-verification claim. Test the full registration and verification flow.
+
+## 4. App Check
+The client integration uses `ReCaptchaEnterpriseProvider` and reads `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`. To configure it:
+1. Register the correct Firebase Web App in App Check.
+2. Configure the relevant domains in the reCAPTCHA Enterprise settings.
+3. Supply the site key through the local environment.
+4. Verify valid App Check tokens in the application's diagnostics before considering enforcement.
+
+Keep enforcement disabled until valid client tokens and required workflows have been verified. A configured key does not prove that App Check enforcement is enabled or functioning.
+
+## 5. Firebase AI Logic and Remote Config
+The Hybrid AI integration uses Firebase AI Logic. Configure and verify the provider/model availability in the Firebase project before enabling cloud inference. Optional Remote Config parameters documented by the application include:
+
+- `ai_cloud_model` (documented default: `gemini-3.5-flash-lite`)
+- `ai_heavy_cloud_model` (documented default: `gemini-4-hydrogen`)
+- `ai_default_inference_mode` (documented default: `prefer_on_device`)
+- `ai_limited_use_appcheck` (documented default: `false`)
+
+Model names, availability, quotas, and billing requirements can change. Confirm them in the target console; do not assume a configured model is available or free.
+
+## 6. Initial administrator setup
+The current rules deny client create, update, and delete operations in `/admins/{uid}`. To bootstrap an administrator, use a trusted out-of-band process such as Firebase Console:
 - Collection: `admins`
-- Document ID: `<your-verified-firebase-uid>`
-- Fields: `{ "uid": "<your-verified-firebase-uid>", "role": "admin" }`
+- Document ID: the administrator's verified Firebase Auth UID
+- Include the UID field if required by the administrative tooling.
+
+The current `isAdmin()` rule checks for the existence of the document and a verified signed-in user; it does not use a hardcoded email fallback. Never grant this record based only on a display name or an unverified email.
