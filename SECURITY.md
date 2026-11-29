@@ -1,18 +1,34 @@
 # Security & Privacy Architecture
 
-See `security_spec.md` and `firestore.rules` for the complete zero-trust specification.
+This document summarizes the controls represented in the current repository. The executable policy is `firestore.rules`; review and test that file whenever authorization or data models change. See `security_spec.md` for the adversarial test scenarios.
 
-## Key Controls
-- **No Self-Assigned Admin Roles**: `users/{userId}` restricts `accountRole` to `participant | organizer | judge | sponsor`. Platform admins are verified strictly via server-managed `/admins/{uid}` documents or verified bootstrap email.
-- **Split-Collection PII Isolation**: Email addresses and consent flags reside only in `/users/{userId}/private/info` (`isOwner(userId) || isAdmin()`).
-- **Email Verification Gate**: All standard Firestore writes require `request.auth.token.email_verified == true`.
-- **Cloud AI Privacy Consent**: Users must grant `aiCloudConsent` before project context is sent to cloud-hosted Gemini models.
-- **Immutable Audit & AI Usage Logs**: `auditLogs` and `aiUsage` disallow client updates and deletes, and `aiUsage` never stores raw prompt text.
-- **Rules Linting**: Validated with `@firebase/eslint-plugin-security-rules` (`npx eslint firestore.rules`).
+## Identity and role boundaries
+- **No client-granted administrator access:** `isAdmin()` requires a verified signed-in user and an existing `/admins/{uid}` document. The `/admins` collection denies client create, update, and delete operations. Initial administrator records therefore require a trusted out-of-band action, such as the Firebase Console.
+- **Approved roles are distinct from requested roles:** a user's requested role does not itself grant organizer or judge privileges. Organizer authorization checks the approved role or administrator status.
+- **Email verification:** the rules use the Firebase Auth `email_verified` claim in protected operations. Exact permissions remain collection- and operation-specific; do not interpret this as a claim that every read requires a verified email.
 
-## Evaluation Scoring Integrity & Known Limitations
-- **Rules-Enforced Consistency Validation**: For `/evaluations/{evaluationId}`, `firestore.rules` enforces `criteriaScores` item structure, `0–10` score bounds, duplicate `criterionId` rejection, `totalWeight > 0`, conflict-of-interest invariants, non-empty non-COI final submissions, parent hackathon rubric matching (`criterionId` and `weight ±0.01`) on submission, and algebraic consistency of `weightedTotal` (`±0.02` on a `0–100` scale).
-- **Client-Submitted `weightedTotal` Limitation**: Because HackMind AI runs as a client-only Firebase SPA without Cloud Functions or a trusted Admin SDK backend, `weightedTotal` (and organizer-published `rankings`) remains **client-submitted** rather than computed by a trusted server. Firestore Rules enforce mathematical consistency between the submitted `criteriaScores` and `weightedTotal`, not authoritative server-side calculation.
-- **Firestore CEL 1,000-Expression Runtime Ceiling on Multi-Criterion Rubrics**: Under Firestore Security Rules v2, `let` bindings and function parameters do not memoize at runtime (every reference re-evaluates the AST path), and the language provides no iteration/map/reduce primitives. With strict per-criterion schema, bounds (`0–10` / `0–100`), duplicate-ID, weighted-total consistency, and parent rubric checks active, the Firestore Emulator verifies that execution succeeds up to **2 criteria** for final submissions (`3` criteria for drafts) before hitting Firestore's hard **1,000-expression evaluation limit** (including the 4-criterion `DEFAULT_RUBRIC` and 10-criterion rubrics). Supporting full validation on 3–10 criteria requires moving scoring validation/computation to a trusted server endpoint (Cloud Functions / Admin SDK) or redesigning `evaluations` away from single-document `criteriaScores` lists.
+## Personal information and consent
+- Public user profiles are stored separately from private user information.
+- Email and private consent/preferences are handled under `/users/{uid}/private/{docId}`; access is restricted to the owner and verified administrators by the applicable rules.
+- Cloud AI execution must respect the user's `aiCloudConsent`. The Hybrid AI manager constrains on-device-preferred requests to on-device execution when cloud consent is absent.
+- AI usage records are designed to store execution metadata rather than raw prompt text. Review the actual rules and logger before changing the fields recorded.
 
-*Note: Always review and test `firestore.rules` with the Firebase Emulator Suite against your specific production workflows before broad public release.*
+## Evaluation integrity and limitations
+- **Normalized V2 storage:** V2 criterion scores are stored as individual documents at `/evaluations/{evaluationId}/criteria/{criterionId}`. The parent evaluation document requires `criteriaScores` to be an empty list in this storage model. The rules validate the criterion-document schema and its relationship to the parent evaluation/rubric.
+- **Legacy compatibility:** the repository retains a `v1_inline` migration/read path. Do not describe the legacy inline array as the authoritative write format for V2 evaluations.
+- **Client-side computation boundary:** the browser application hydrates criterion documents and calculates weighted totals. The parent `weightedTotal` is a client-written/cache value, and published rankings are also client-originated under the current architecture. Firestore Rules can constrain allowed writes and validate data relationships, but they do not provide a trusted server-side scoring authority.
+- **Expression-limit note:** an older version of this document described a 1,000-expression failure for multi-criterion validation over an inline `criteriaScores` array. That description does not accurately describe the current normalized V2 parent-document write shape, which requires the inline array to be empty. It should not be used to claim that V2 has passed every four-criterion production workflow. Run the current emulator suite against the exact finalization workflow before making that claim.
+
+## Operational safeguards
+- Keep Firestore rules default-deny and review collection-specific `get`, `list`, create, update, and delete permissions.
+- Test authorization with the Firebase Emulator Suite, including role escalation, cross-user private data access, self-judging, team membership, and evaluation finalization.
+- Keep App Check enforcement disabled until valid client attestation has been confirmed in the target environment. A configured provider or site key alone does not prove enforcement is active.
+- Never commit `.env.local`, service-account credentials, private keys, access tokens, or debug secrets.
+
+## Verification commands
+```bash
+npx eslint firestore.rules
+npm run test:rules
+```
+
+The emulator suite requires the supported local Java runtime described in `TESTING.md`. A passing local or CI test is evidence for the tested cases only; it is not proof that production Firebase rules have been deployed.
