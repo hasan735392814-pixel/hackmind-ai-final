@@ -1,40 +1,52 @@
 # Hybrid AI Setup & Truthful Source Verification
 
-## Firebase AI Logic Web Hybrid Integration
-HACKMIND AI uses the official **Firebase AI Logic Web SDK** (`firebase@^13.3.0`, meeting the `>= 12.5.0` hybrid requirement) exclusively through the canonical layer in `src/services/hybridAI/`:
-- `firebaseAI.ts`: Initializes `getAI(firebaseApp, { backend: new GoogleAIBackend(), useLimitedUseAppCheckTokens })` after App Check (`initAppCheckSafely()`).
-- `inferenceManager.ts`: Creates models with `getGenerativeModel(ai, { mode, onDeviceParams, inCloudParams })` across all four `InferenceMode` options:
-  - `PREFER_ON_DEVICE` (`prefer_on_device`)
-  - `PREFER_IN_CLOUD` (`prefer_in_cloud`)
-  - `ONLY_ON_DEVICE` (`only_on_device`)
-  - `ONLY_IN_CLOUD` (`only_in_cloud`)
-- `deviceCapability.ts`: Inspects `window.LanguageModel.availability()` and distinguishes `available`, `downloadable`, `downloading`, `not_initialized`, `insufficient_resources`, `unavailable`, `unsupported_browser`, and `mobile_unsupported`.
+## Integration overview
+HACKMIND AI uses Firebase AI Logic through the canonical integration under `src/services/hybridAI/`. The repository declares Firebase SDK `^13.3.0`.
 
-## On-Device-First & Cloud Fallback Tasks
-- **On-device-first tasks (`PREFER_ON_DEVICE`)**:
-  - `evidence_excerpt_summary` — summarize short project evidence excerpts
-  - `evidence_criteria_classify` — classify evidence into the four official criteria (`25% / 30% / 25% / 20%`)
-  - `user_text_fact_extract` — extract verifiable facts from user-supplied text
-  - `preliminary_summary` — short structured preliminary project overview
-  - `team_matching`, `mentor_ideation`, `mentor_pitch`
-- **Cloud-first / complex tasks**:
-  - `judge_evidence` — deep multi-evidence audit (`ONLY_IN_CLOUD` / `gemini-4-hydrogen`, gated by `QUOTA-SAFE MODE` and explicit judge authorization)
-  - `hackathon_builder`, `mentor_roadmap`, and oversized inputs exceeding `ON_DEVICE_SAFE_CHAR_LIMIT` (when Cloud AI consent is granted)
+- `firebaseAI.ts`: initializes the Firebase AI Logic instance and resolves configured cloud model names.
+- `inferenceManager.ts`: creates/runs models using the selected inference mode and reports execution outcomes.
+- `deviceCapability.ts`: checks browser/device support for the Prompt API and local model availability.
+- `localInference.ts` and `cloudInference.ts`: provide the on-device and cloud execution paths.
+- `inferenceLogger.ts`: records execution metadata.
+- `promptRegistry.ts`: defines task prompts and structured output contracts.
 
-## Privacy, Cloud Consent & App Check
-- When `PREFER_ON_DEVICE` is selected **without** `aiCloudConsent`, HACKMIND AI constrains execution to `ONLY_ON_DEVICE` so the SDK cannot silently fall back to Cloud Gemini without explicit user consent.
-- App Check uses `ReCaptchaEnterpriseProvider` (`VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`) with `isTokenAutoRefreshEnabled: true` and runs pre-flight token verification before cloud calls when initialized.
+## Supported inference modes
+The manager supports the four Firebase AI Logic inference modes:
+- `PREFER_ON_DEVICE` (`prefer_on_device`)
+- `PREFER_IN_CLOUD` (`prefer_in_cloud`)
+- `ONLY_ON_DEVICE` (`only_on_device`)
+- `ONLY_IN_CLOUD` (`only_in_cloud`)
 
-## On-Device Requirements & Honest Identity Reporting
-- Web on-device inference via Firebase AI Logic relies on a compatible **desktop Chrome (139+)** environment exposing the `LanguageModel` Prompt API with a downloaded local model.
-- Android Chrome and other mobile web browsers are truthfully reported as `mobile_unsupported` for web on-device execution and operate through Firebase AI Logic Cloud inference (when consented).
-- Because the browser Prompt API does not cryptographically attest whether the underlying local model is Gemini Nano 4, the UI displays:
-  `On-device AI — model identity not independently verified.`
+The selected mode, device capability, request/task configuration, and user consent determine the execution path. A preferred mode is not a guarantee that a particular provider or model is available.
 
-## Status Indicators
-Every AI response reads `result.response.inferenceSource` and surfaces one of:
+## Consent and cloud execution
+- When `PREFER_ON_DEVICE` is selected and the user's `aiCloudConsent` is absent or false, the manager constrains the request to on-device execution rather than silently falling back to cloud inference.
+- Cloud-only or cloud-preferred requests must pass the application's cloud-consent checks.
+- App Check token verification is part of the cloud request pre-flight when App Check is initialized. This does not by itself prove that production App Check enforcement is enabled.
+
+## Device and browser requirements
+- The current web on-device capability check looks for `globalThis.LanguageModel` and its `availability()` method.
+- The implementation documents compatible desktop Chrome 139+ with the Prompt API enabled as the supported on-device web environment.
+- Mobile web environments are reported as `mobile_unsupported` by the current capability detector; the application can use cloud inference only when cloud execution is permitted and available.
+- Availability states include ready/available, downloadable, downloading, unavailable, insufficient resources, not initialized, unsupported browser, and mobile unsupported.
+
+Browser support and model availability can change. A capability probe is not proof that a later inference call will succeed.
+
+## Model identity and reporting
+The Prompt API surface does not independently attest the exact underlying model version. The application therefore uses the label:
+
+`On-device AI — model identity not independently verified.`
+
+Do not claim that a specific Gemini Nano version ran unless it has been independently verified through an appropriate environment-specific method.
+
+The UI reads the inference result and reports statuses such as:
 - `ON-DEVICE`
 - `CLOUD`
-- `FALLBACK TO CLOUD` (with concrete fallback reason)
+- `FALLBACK TO CLOUD` (with a reason when applicable)
 - `LOCAL MODEL UNAVAILABLE`
 - `FAILED`
+
+These labels describe the execution result reported by the application; they are not an independent security attestation.
+
+## Model configuration and availability
+Cloud model IDs may be supplied through environment configuration and/or Remote Config, with application defaults. The repository documents `gemini-3.5-flash-lite` and `gemini-4-hydrogen` as defaults for different task classes. Verify current model availability, quotas, provider configuration, and billing implications in the Firebase/Google AI console before relying on them. Do not assume that model names or quotas remain unchanged.
